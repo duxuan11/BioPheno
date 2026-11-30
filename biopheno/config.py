@@ -56,55 +56,6 @@ SMALL_AREA_FLAG_PX: int = 200
 # 掩码与原图尺寸不一致时，±该像素范围内搜索平移做兜底对齐（Spec §6-Stage1-1）。
 ALIGN_MAX_SHIFT_PX: int = 8
 
-# 全局随机种子：UMAP、k-means、模块 bootstrap 全部用它，保证图可离线复现。
-RANDOM_STATE: int = 0
-
-# 联合 UMAP 参数，出自论文默认设置：n_neighbors=100, min_dist=0.5, spread=0.5, metric='euclidean'。
-UMAP_PARAMS: dict = {
-    "n_neighbors": 100,
-    "min_dist": 0.5,
-    "spread": 0.5,
-    "metric": "euclidean",
-    "random_state": RANDOM_STATE,
-}
-
-# k-means 的 K 搜索范围（肘部法），论文 Stage3 在 2–12 之间扫描。注意 SPOT 内部是
-# `range(k_range[0], k_range[1])`（**不含上界**），所以 (2, 12) 实际只扫 2–11。
-KMEANS_K_RANGE: tuple[int, int] = (2, 12)
-
-# remove_high_variance_features 的阈值（以 sigma 为单位），论文用 2 而不是 3。
-VARIANCE_THRESHOLD_SIGMA: float = 2.0
-
-# ECT/shape-context 家族在 UMAP 前先降到 100 维（论文 SPOT_Stage3:224 的 kernel_dim_reduction_ECC_features）。
-ECC_N_DIM: int = 100
-
-# 模块选择方式：显式用 'legacy' 复现论文 Fig. 3d；v2.0.1 默认的 'multiscale' 是另一套
-# null 模型 + bootstrap 共识方法，模块数不同且明显更慢，只作为实验开关保留。
-MODULE_SELECTION: str = "legacy"
-
-# 论文 SAM 模块层次聚类的参数（max_clust_len=None, lam_smooth=1e0, buffer=30）。
-MODULE_PARAMS: dict = {"max_clust_len": None, "lam_smooth": 1.0, "buffer": 30}
-
-# 跨天匹配候选对的 bbox IoU 下限。
-MIN_BBOX_IOU: float = 0.05
-
-# 跨天匹配候选对的质心距离上限（像素）。
-MAX_CENT_DIST_PX: float = 60.0
-
-# 传给 SPOT 特征函数的并行度：-1 表示用全部 CPU 核。
+# Legacy adapter worker settings. The manifest API takes explicit arguments.
 N_JOBS: int = -1
-
-# 跨 (天, 视野) 的进程级并行度（Stage 1 / Stage 2 用，见 parallel.py）：
-# 0 = 自动（min(视野数, max(1, 逻辑核 // 2))）、1 = 顺序执行、>1 = 固定上限。
-# 默认 1（顺序）：P0–P3 之后单帧成本只剩几秒，而每个子进程要重新 import numpy/skimage 并解码自己的大图，
-# 实测 9 帧的 Stage2 顺序 41.8 s、jobs=3 87.1 s、jobs=6 61.6 s、jobs=9 42.8 s —— **并行不赚**。
-# 帧数很多（≳24，例如多个时间点 × 多个视野）或单帧很重时才值得 `--jobs N` 手动打开。
 PARALLEL_JOBS: int = 1
-
-# 是否按视野做批次校正：False，因为三个视野本身就是生物学重复，按视野归一化会抹掉要展示的差异（Spec D5）。
-BATCH_CORRECT_FOV: bool = False
-
-# 注意（预处理阶段必读）：power_transform_and_scale_features 会为 all_conditions 的每个唯一取值
-# 分别拟合 PowerTransformer + StandardScaler。论文脚本走的是全局拟合（sepcond_norm=False），
-# 所以调用时 all_conditions 必须传单一常量（如 np.zeros(n)）：传 day 等于按天各自 z-score、
-# 恰好抹掉天间差异；传 FOV 等于隐式按视野做批次归一化，与 BATCH_CORRECT_FOV=False 冲突。

@@ -225,15 +225,6 @@ def test_available_frames_without_input_files_uses_day_fov_product(monkeypatch):
     assert inst.available_frames() == [("day0", "A1"), ("day0", "A2"), ("day3", "A1"), ("day3", "A2")]
 
 
-def test_temporal_stats_time_bins_follow_current_days(monkeypatch):
-    """时间箱边界必须按**当前** cfg.DAYS 的长度算：写死 len(DAYS)+1 会在两天数据上多出一个空箱。"""
-    from biopheno import temporal_stats as ts
-
-    _arm(monkeypatch)
-    monkeypatch.setattr(cfg, "DAYS", {"day0": 0, "day3": 1})
-    assert ts.time_intervals() == (0.0, 1.0, 2.0)
-
-
 # ---------------------------------------------------------------- 命令行
 
 

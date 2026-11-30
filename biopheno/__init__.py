@@ -1,3 +1,3 @@
-"""SPOT 类器官复现适配层：只调用 repo 里的 SPOT 库，不修改它。"""
+"""BioPheno SAC analysis engine."""
 
-__all__ = ["config"]
+__version__ = "1.1.0"

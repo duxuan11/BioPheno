@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BioPheno experiment manifest 1.0",
+  "type": "object",
+  "required": ["schema_version", "experiment_id", "images"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "experiment_id": {"$ref": "#/$defs/text"},
+    "images": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/image"}},
+    "wells": {"type": "array", "items": {"$ref": "#/$defs/well"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "optional_text": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+    "image": {
+      "type": "object",
+      "required": ["image_id", "image_path", "mask_path", "mask_kind"],
+      "properties": {
+        "image_id": {"$ref": "#/$defs/text"},
+        "image_path": {"$ref": "#/$defs/text", "description": "Relative to the manifest directory"},
+        "mask_path": {"$ref": "#/$defs/text", "description": "Relative to the manifest directory"},
+        "mask_kind": {"enum": ["instance_labels", "binary"]},
+        "plate_id": {"$ref": "#/$defs/optional_text"},
+        "well_id": {"$ref": "#/$defs/optional_text"},
+        "field_id": {"$ref": "#/$defs/optional_text"},
+        "acquisition_group": {"$ref": "#/$defs/optional_text"},
+        "time_hours": {"type": ["number", "null"]},
+        "pixel_size_um": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "mask_offset": {
+          "type": ["array", "null"], "items": {"type": "integer"}, "minItems": 2, "maxItems": 2,
+          "description": "Verified [dy, dx] in integer pixels"
+        }
+      }
+    },
+    "well": {
+      "type": "object",
+      "required": ["plate_id", "well_id"],
+      "properties": {
+        "plate_id": {"$ref": "#/$defs/text"},
+        "well_id": {"$ref": "#/$defs/text"},
+        "treatment_status": {"enum": ["confirmed", "unknown", "conflict"], "default": "unknown"},
+        "role": {"enum": ["treated", "vehicle", "untreated", null]},
+        "treatments": {"type": ["array", "null"], "items": {"$ref": "#/$defs/treatment"}},
+        "replicate_kind": {"enum": ["biological", "technical", null]},
+        "replicate_id": {"$ref": "#/$defs/optional_text"},
+        "expected_replicates": {"type": ["integer", "null"], "minimum": 1}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["treatment_status"], "properties": {"treatment_status": {"const": "confirmed"}}},
+          "then": {
+            "required": ["role", "treatments"],
+            "properties": {"role": {"type": "string"}, "treatments": {"type": "array"}}
+          }
+        },
+        {
+          "if": {"required": ["treatment_status", "role"],
+            "properties": {"treatment_status": {"const": "confirmed"}, "role": {"const": "treated"}}},
+          "then": {"properties": {"treatments": {"minItems": 1}}}
+        },
+        {
+          "if": {"required": ["treatment_status", "role"],
+            "properties": {"treatment_status": {"const": "confirmed"}, "role": {"const": "untreated"}}},
+          "then": {"properties": {"treatments": {"maxItems": 0}}}
+        }
+      ]
+    },
+    "treatment": {
+      "type": "object",
+      "required": ["compound", "dose", "unit"],
+      "properties": {
+        "compound": {"$ref": "#/$defs/text"},
+        "dose": {"type": "number", "minimum": 0},
+        "unit": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

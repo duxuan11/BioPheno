@@ -20,6 +20,7 @@ from skimage.util import img_as_ubyte
 
 from biopheno import config as cfg
 from biopheno import parallel
+from biopheno.imaging import _place, _resample_closed, _to_luma
 
 # 真实数据的文件名后缀：原图 <day>/<fov>_多聚焦融合.png，掩码 <day>/Output/<fov>_多聚焦融合.tif。
 _NAME_SUFFIX: str = "_多聚焦融合"
@@ -64,19 +65,6 @@ _META_COLUMNS: tuple[str, ...] = (
 )
 
 
-def _to_luma(image: np.ndarray) -> np.ndarray:
-    """转 ITU-R 601 亮度作为 appearance 输入通道（Spec §6-Stage1-2）；已是二维则原样返回。"""
-    if image.ndim == 2:
-        return image
-    if image.shape[2] == 1:
-        return image[..., 0]
-    rgb = image[..., :3].astype(np.float64)
-    luma = rgb @ np.array([0.299, 0.587, 0.114])
-    if image.dtype == np.uint8:
-        return np.clip(np.rint(luma), 0, 255).astype(np.uint8)
-    return luma
-
-
 def _to_uint8(arr: np.ndarray) -> np.ndarray:
     """统一成 uint8：uint8 原样返回；浮点按 [0,1] 或 [0,255] 量级归一后量化。"""
     if arr.dtype == np.uint8:
@@ -85,20 +73,6 @@ def _to_uint8(arr: np.ndarray) -> np.ndarray:
     if a.size and a.max() > 1.0:
         a = a / 255.0  # skimage.transform.resize(preserve_range=True) 保留 0–255 量级
     return img_as_ubyte(np.clip(a, 0.0, 1.0))
-
-
-def _place(labels: np.ndarray, dy: int, dx: int, shape: tuple[int, int]) -> np.ndarray:
-    """把 labels 平移到 shape 大小的全零画布上，偏移 (dy, dx)；越界部分直接裁掉。"""
-    out = np.zeros(shape, dtype=labels.dtype)
-    h, w = labels.shape
-    # 源窗口与目标窗口的重叠区域（dy>0 表示向下移，dy<0 表示裁掉上面几行）
-    src_r0, dst_r0 = max(0, -dy), max(0, dy)
-    src_c0, dst_c0 = max(0, -dx), max(0, dx)
-    n_r = min(h - src_r0, shape[0] - dst_r0)
-    n_c = min(w - src_c0, shape[1] - dst_c0)
-    if n_r > 0 and n_c > 0:
-        out[dst_r0 : dst_r0 + n_r, dst_c0 : dst_c0 + n_c] = labels[src_r0 : src_r0 + n_r, src_c0 : src_c0 + n_c]
-    return out
 
 
 def _align_shortlist(img_c: np.ndarray, mask: np.ndarray, max_shift: int) -> list[tuple[int, int]] | None:
@@ -213,20 +187,6 @@ def align_mask_to_image(image: np.ndarray, labels: np.ndarray, max_shift: int) -
         dy, dx = _pick(shortlist)
 
     return _place(lab_c, dy, dx, canvas), (dy, dx)
-
-
-def _resample_closed(contour: np.ndarray, n_points: int) -> np.ndarray:
-    """把 (n,2) 轮廓按弧长等间距重采样成 n_points 个闭合点（不重复首尾点）。"""
-    pts = np.asarray(contour, dtype=np.float64)
-    if not np.allclose(pts[0], pts[-1]):
-        pts = np.vstack([pts, pts[0]])  # find_contours 对贴边实例不给闭合折线，这里显式闭合
-    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-    s = np.concatenate([[0.0], np.cumsum(seg)])
-    total = s[-1]
-    if total <= 0:  # 所有点重合的退化轮廓
-        return np.repeat(pts[:1], n_points, axis=0)
-    targets = np.linspace(0.0, total, n_points, endpoint=False)
-    return np.column_stack([np.interp(targets, s, pts[:, axis]) for axis in (0, 1)])
 
 
 def _label_slices(labels: np.ndarray) -> dict[int, tuple[slice, slice]]:
