@@ -4,6 +4,10 @@ BioPheno 是基于实例 Mask 的静态类器官图像组学引擎。它从原�
 
 Agent 解析文件命名和铺板表，提交一份显式的实验清单。BioPheno 校验清单，执行确定性算法并落盘可追溯结果。药物映射、重复、时间和物理标定允许缺失。
 
+## 从药敏原始数据生成清单
+
+让 Agent 读取 [药敏实验清单技能](skills/biopheno-prepare-manifest/SKILL.md)，根据原图、实例 Mask 和 Excel 排版生成可校验的 `experiment.json`。技能包含文件盘点脚本，并指导 Agent 记录孔位、剂量及来源单元格。调用示例见 [技能目录](skills/README.md)。
+
 ## 安装与运行
 
 ```powershell
