@@ -86,6 +86,19 @@ _GROUPS = {
 }
 
 _N_LAYERS = 5
+_ABSOLUTE_SIZE = {
+    *(f"S.size.{name}" for name, _, _ in _GROUPS["S.size"]),
+    "S.contour.defect_mean_depth",
+    "A.granularity.mean_scale", "A.granularity.scale_std",
+    "C.granular.mean_nearest_neighbor",
+}
+_CONDITIONAL_GROUPS = {"C.radial", "C.layered", "C.luminal", "C.granular", "A.granularity", "A.heterogeneity"}
+_CONDITIONAL_FEATURES = {
+    "S.geometry.aspect_ratio", "S.contour.roughness", "S.contour.curvature_mean", "S.contour.curvature_std",
+    "S.contour.defect_count", "S.contour.defect_mean_depth",
+    "A.intensity.skewness", "A.intensity.kurtosis", "A.contrast.local_contrast", "A.contrast.gradient_mean",
+    "A.texture.glcm_correlation",
+}
 
 
 def feature_catalog(config: SACConfig = SACConfig()) -> dict:
@@ -95,8 +108,12 @@ def feature_catalog(config: SACConfig = SACConfig()) -> dict:
              "inverse_area": f"1/{length}²"}
     return {
         f"{group}.{name}": {
+            "name": f"{group}.{name}",
             "category": group[0], "submodule": group[2:],
             "unit": units.get(unit, unit), "description": description,
+            "absolute_size": f"{group}.{name}" in _ABSOLUTE_SIZE,
+            "conditional": group in _CONDITIONAL_GROUPS or f"{group}.{name}" in _CONDITIONAL_FEATURES,
+            "default_transform": "log1p" if group == "S.size" else "identity",
         }
         for group, specs in _GROUPS.items() if group[0] in config.modules
         for name, unit, description in specs

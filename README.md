@@ -25,6 +25,7 @@ uv run biopheno discover data/images data/masks --experiment-id demo --output da
 
 - [Agent 接口、清单样例和缺失值规则](docs/agent-interface.md)
 - [SAC 特征、单位与算子](docs/sac.md)
+- [特征预处理、选择与 Leiden 聚类](docs/phenotype-clustering.md)，含 CLI 和桌面界面用法
 - [历史 SPOT 复现文档](docs/legacy-spot.md) 对应旧入口，源码在 `main` 分支。
 
 ```powershell

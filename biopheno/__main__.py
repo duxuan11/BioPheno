@@ -34,6 +34,12 @@ def main(argv=None):
     analyze.add_argument("manifest", type=Path)
     analyze.add_argument("--output", type=Path, required=True)
     analyze.add_argument("--config", type=Path)
+    phenotype = commands.add_parser("phenotype", help="Run SAC feature QC, PCA graph, Leiden and UMAP")
+    phenotype.add_argument("feature_run", type=Path)
+    phenotype.add_argument("--output", type=Path, required=True)
+    phenotype.add_argument("--config", type=Path)
+    ui = commands.add_parser("phenotype-ui", help="Open the desktop feature selector and phenotype analysis")
+    ui.add_argument("feature_run", nargs="?", default="")
     args = parser.parse_args(argv)
     try:
         if args.command == "discover":
@@ -49,10 +55,22 @@ def main(argv=None):
                 allow_partial=args.allow_partial, workers=args.workers, preview_limit=args.preview_per_image,
             )
             result = {key: result[key] for key in ("status", "run_path", "n_instances")}
-        else:
+        elif args.command == "analyze":
             result = analyze_features(
                 args.feature_run, args.manifest, read_json(args.config) if args.config else None, args.output,
             )
+        elif args.command == "phenotype":
+            from biopheno.analysis.phenotype import run_phenotype
+
+            result = run_phenotype(
+                args.feature_run, read_json(args.config) if args.config else None, args.output,
+                progress=lambda stage: print(stage, file=sys.stderr, flush=True),
+            )
+        else:
+            from biopheno.analysis.phenotype_ui import launch
+
+            launch(args.feature_run)
+            return 0
     except (OSError, ValueError, TypeError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
