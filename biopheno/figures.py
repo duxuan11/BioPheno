@@ -1,4 +1,4 @@
-"""Stage 7 静态图（F1–F6b，Spec §6-Stage7）：形状 + 外观的表型景观，motion 已置空。
+"""Stage 7 静态图（F1–F6b、F12–F31，Spec §6-Stage7）：形状 + 外观的表型景观，motion 已置空。
 
 产物（写进 `outdir`，全部 600 dpi PNG）：
 
@@ -13,6 +13,29 @@
 - `F5_sam_modules.png`：SAM 模块 clustermap（相关系数矩阵 + dendrogram + 模块色条）+ 簇 × 模块表达热图。
 - `F6_cluster_feature_bars.png`：每簇 area/eccentricity/intensity 的均值 ± SEM，motion 面板显式标注置空。
 - `F6b_cluster_day_composition.png`：每簇的 day 组成堆叠条（景观是否主要由天数驱动）。
+- `F12_log_area_histograms.png` / `F13_eccentricity_histograms.png` / `F14_intensity_histograms.png`：
+  指标直方图矩阵：竖向按孔位/视野排列，横向按 day0/day3/day7 等排列。
+- `F15_umap_log_area.png` / `F16_umap_eccentricity.png` / `F17_umap_intensity.png`：
+  同一 UMAP 景观分别按 log(area)、eccentricity、intensity 连续着色。
+- `F18_spatial_clusters_day_fov.png` / `F19_spatial_log_area_day_fov.png`：
+  将实例质心按 day × 孔位回投，分别按簇与 log(area) 着色。
+- `F20_day0_relative_change_heatmap.png`：各孔位相对自身 day0 的指标变化。
+- `F21_umap_fov_centroid_trajectories.png`：各孔位 UMAP 质心随采样天数的移动。
+- `F22_cluster_feature_heatmap.png`：簇 × 原始可解释特征热图。
+
+除上述主图外，`render_static` 还会按条件追加**显示层变体**（只影响"画哪些点/怎么画"，嵌入、聚类与
+所有统计口径不变；散点显示参数统一走 `_SCATTER_*`：小点 + 半透明 + 无描边，几千点以上不墨水饱和）：
+
+- `F1/F2 _*_no-small.png`：剔除小实例版——Stage1 落了 `is_small` 列且仍有非小实例时，散点只画
+  `is_small=False` 的实例（全部是小实例时警告并跳过）；`run_all --exclude-small` 开启时主图本身就是
+  过滤版，这对变体不再重复生成；
+- `F1_umap_clusters_patches_by_log_area.png` / `*_by_intensity.png` / `*_by_eccentricity.png`：
+  在不改变 UMAP 坐标或簇成员的前提下，按指定指标重新给现有簇编号。F1 主图使用 Stage5 的
+  `cluster_order`；若该键已经是三种标准指标之一则不重复生成同一种视图，否则三种标准视图都生成。
+
+`render_static` 的 `exclude_small=True`（由 `run_all --exclude-small` 透传）让 **UMAP 图（F1/F2/F3）的
+散点与密度忽略 `is_small=True` 的实例**：同样仅显示层（嵌入、簇划分、F4–F6b、F7–F11 全不受影响），
+坐标范围与簇号标注仍用全量数据（位置不漂移）。
 
 以及时间图（`render_temporal`，读 Stage6b 的产物；时间轴是 **3 个离散采样点**，不是连续视频，
 motion 已置空，所以任何图都不支持速度类结论）：
@@ -32,7 +55,7 @@ motion 已置空，所以任何图都不支持速度类结论）：
   （读 Stage6 的 `match_qc.json`）。
 
 两个渲染函数（`render_static` / `render_temporal`）渲染完都会在 `outdir` 里顺手写一份 `README.md`
-（`write_figure_readme`）：13 张图各自"是什么 / 怎么读 / 依赖哪些上游产物"，并按目录里**实际存在**的文件
+（`write_figure_readme`）：33 张主图各自"是什么 / 怎么读 / 依赖哪些上游产物"，并按目录里**实际存在**的文件
 标注"已生成 / 缺失"——说明与出图代码同源，不会出现"图改了、说明忘了改"。它是自动生成物，别手改。
 
 输入**全部**来自持久化产物，本阶段不重算任何上游：
@@ -53,7 +76,8 @@ motion 已置空，所以任何图都不支持速度类结论）：
 
 几个刻意的口径选择：
 
-- 簇配色统一走 `matplotlib.cm.coolwarm` 的 blue→red，与 Stage 5 的编号（按平均 eccentricity 递增）同序，
+- 簇配色统一走 `matplotlib.cm.coolwarm` 的 blue→red，与 Stage 5 的编号（默认按平均 eccentricity 递增，
+  可被 `--cluster-order` 换键/换向）同序，
   所以"越红越扁长"在所有图里都成立；
 - 每簇代表图**不是**随机抽样：在簇内按"到簇质心的 UMAP 距离"由近到远排序，取最近的 4 个，
   用 `modules.representative_patches`（即 SPOT 的 `compute_most_representative_image_patches`）
@@ -105,11 +129,14 @@ from SPOT.Analysis import sam_analysis as sam
 _ANALYSIS_SUBDIR: str = "analysis"
 _MODULES_SUBDIR: str = "modules"
 _INSTANCES_SUBDIR: str = "instances"
+_FEATURES_SUBDIR: str = "features"
 _PREPROCESSED_SUBDIR: str = "preprocessed"
 _UMAP_FILE: str = "umap_2d.csv"
 _LABELS_FILE: str = "cluster_labels.csv"
 _PER_INSTANCE_FILE: str = "per_instance_features.csv"
 _METRICS_FILE: str = "kmeans_metrics.json"
+# 簇号排序口径缺失/读不到时的默认短语（= 论文口径的偏心率升序），`_ordering_phrase` 的兜底。
+_DEFAULT_ORDER_PHRASE: str = "平均偏心率递增"
 _MODULE_EXPR_FILE: str = "module_expr.npy"
 _CLUSTER_MAP_FILE: str = "cluster_map.npz"
 _STAGE4_QC_FILE: str = "stage4_qc.json"
@@ -117,6 +144,7 @@ _ALL_INSTANCES_FILE: str = "all_instances.csv"
 _PATCH_FILE: str = "patches.npz"
 _X_FILE: str = "X.npy"
 _KEEP_FILE: str = "keep_features.json"
+_ALL_FEATURES_FILE: str = "all_features.csv"
 
 # —— 本阶段产物（Spec §6-Stage7 的静态图部分）——
 _FIG_F1: str = "F1_umap_clusters_patches.png"
@@ -126,7 +154,73 @@ _FIG_F4: str = "F4_contribution_scores.png"
 _FIG_F5: str = "F5_sam_modules.png"
 _FIG_F6: str = "F6_cluster_feature_bars.png"
 _FIG_F6B: str = "F6b_cluster_day_composition.png"
-_FIGURE_NAMES: tuple[str, ...] = (_FIG_F1, _FIG_F2, _FIG_F3, _FIG_F4, _FIG_F5, _FIG_F6, _FIG_F6B)
+_FIG_F12: str = "F12_log_area_histograms.png"
+_FIG_F13: str = "F13_eccentricity_histograms.png"
+_FIG_F14: str = "F14_intensity_histograms.png"
+_FIG_F15: str = "F15_umap_log_area.png"
+_FIG_F16: str = "F16_umap_eccentricity.png"
+_FIG_F17: str = "F17_umap_intensity.png"
+_FIG_F18: str = "F18_spatial_clusters_day_fov.png"
+_FIG_F19: str = "F19_spatial_log_area_day_fov.png"
+_FIG_F20: str = "F20_day0_relative_change_heatmap.png"
+_FIG_F21: str = "F21_umap_fov_centroid_trajectories.png"
+_FIG_F22: str = "F22_cluster_feature_heatmap.png"
+_FIG_F23: str = "F23_ecdf_log_area.png"
+_FIG_F24: str = "F24_ecdf_eccentricity.png"
+_FIG_F25: str = "F25_ecdf_intensity.png"
+_FIG_F26: str = "F26_raincloud_log_area.png"
+_FIG_F27: str = "F27_raincloud_eccentricity.png"
+_FIG_F28: str = "F28_raincloud_intensity.png"
+_FIG_F29: str = "F29_cluster_proportion_consistency.png"
+_FIG_F30: str = "F30_k_selection_diagnostics.png"
+_FIG_F31: str = "F31_qc_overview.png"
+_FIGURE_NAMES: tuple[str, ...] = (
+    _FIG_F1,
+    _FIG_F2,
+    _FIG_F3,
+    _FIG_F4,
+    _FIG_F5,
+    _FIG_F6,
+    _FIG_F6B,
+    _FIG_F12,
+    _FIG_F13,
+    _FIG_F14,
+    _FIG_F15,
+    _FIG_F16,
+    _FIG_F17,
+    _FIG_F18,
+    _FIG_F19,
+    _FIG_F20,
+    _FIG_F21,
+    _FIG_F22,
+    _FIG_F23,
+    _FIG_F24,
+    _FIG_F25,
+    _FIG_F26,
+    _FIG_F27,
+    _FIG_F28,
+    _FIG_F29,
+    _FIG_F30,
+    _FIG_F31,
+)
+
+# —— 大样本散点的显示层变体（只影响"画哪些点/怎么画"，不改嵌入、聚类与任何统计口径）——
+# F1/F2 的剔除小实例版：散点只画 is_small=False 的实例（Stage1 的 all_instances.csv 提供 is_small 列）。
+_FIG_F1_NOSMALL: str = "F1_umap_clusters_patches_no-small.png"
+_FIG_F2_NOSMALL: str = "F2_umap_by_day_fov_no-small.png"
+_FIG_F1_LOG_AREA: str = "F1_umap_clusters_patches_by_log_area.png"
+_FIG_F1_INTENSITY: str = "F1_umap_clusters_patches_by_intensity.png"
+_FIG_F1_ECCENTRICITY: str = "F1_umap_clusters_patches_by_eccentricity.png"
+_OBSOLETE_FIGURE_NAMES: tuple[str, ...] = tuple(
+    name
+    for prefix in (
+        "F1_umap_clusters_patches_sample-r",
+        "F2_umap_by_day_fov_sample-r",
+    )
+    for name in (f"{prefix}{repeat}.png" for repeat in range(1, 4))
+) + (
+    "umap_sample_uids.json",
+)
 
 # —— 时间图（F7–F11）的输入（Stage5/6/6b 的落盘位置，目录由 `_locate_analysis_dir` 定位）——
 _TRACKS_FILE: str = "tracks.csv"
@@ -156,12 +250,21 @@ _FIG_F10A: str = "F10a_trajectory_affinity_fov.png"
 _FIG_F10B: str = "F10b_trajectory_affinity_cluster.png"
 _FIG_F11: str = "F11_match_events.png"
 _TEMPORAL_FIGURE_NAMES: tuple[str, ...] = (_FIG_F7, _FIG_F8, _FIG_F9, _FIG_F10A, _FIG_F10B, _FIG_F11)
+_DEPRECATED_FIGURES: frozenset[str] = frozenset(
+    {_FIG_F5, _FIG_F6, _FIG_F6B, _FIG_F7, _FIG_F8, _FIG_F9, _FIG_F10A, _FIG_F10B, _FIG_F11}
+)
+_DEPRECATED_FOOTER_TEXT: str = "已废弃：仅保留用于历史兼容"
 
 # 时间图的落盘子目录（`render_temporal` 的 `outdir` 缺省值）：与 Spec §9 的 `output/figures/` 一致。
 _FIGURES_SUBDIR: str = "figures"
 
 # 论文图的输出分辨率（Spec §8：默认 dpi=600）。
 _DPI: int = 600
+# 分布诊断图常包含几十个 FOV；600 dpi 的多行网格会产生不必要的超大位图。
+_DISTRIBUTION_DPI: int = 200
+_DISTRIBUTION_MAX_COLS: int = 6
+_DISTRIBUTION_PANEL_WIDTH: float = 3.0
+_DISTRIBUTION_PANEL_HEIGHT: float = 2.7
 
 # 落盘时的临时文件前缀：图先写进 `<outdir>/.tmp-<文件名>`，全部成功后才换成正式文件名。
 _TMP_PREFIX: str = ".tmp-"
@@ -196,6 +299,16 @@ _DENSITY_MARGIN_FRACTION: float = 0.05
 # 等密度线的水平（占全局最大密度的比例，跨面板一致）。
 _DENSITY_CONTOUR_FRACTIONS: tuple[float, ...] = (0.15, 0.35, 0.60, 0.85)
 
+# —— 大样本散点的显示参数（显示层）——
+# 原参数（s=18 / alpha=0.9 / 0.3 宽黑描边）在几千点以上会"墨水饱和"：点直径 ~4.2pt 在 600 dpi 下
+# ≈ 35 px，一万点互相重叠后中心糊成色块、蓝→红渐变与簇边界全不可辨。换成小点 + 半透明 + 无描边后，
+# 密度靠 alpha 叠加自然显影。中间色簇（coolwarm 中点近白）在白底会偏淡：先靠半透明白底的簇号标签
+# 兜底可辨性，实测仍过淡时优先调 _SCATTER_ALPHA（而不是恢复描边——描边才是饱和的主因）。
+# F3 的叠点（s=4）与 F9 的背景灰点（s=5）本来就小于此参数，不动。
+_SCATTER_SIZE: float = 3.0
+_SCATTER_ALPHA: float = 0.35
+_SCATTER_EDGEWIDTH: float = 0.0
+
 # F4/F6 的面板标签（顺序与 SPOT 的整数编码一致：0/1/2）。
 _TYPE_LABELS: tuple[str, ...] = ("shape", "appearance", "motion")
 _SCOPE_LABELS: tuple[str, ...] = ("global", "regional", "distribution")
@@ -219,6 +332,17 @@ _BAR_FEATURES: tuple[tuple[str, str], ...] = (
     ("intensity", "平均强度"),
 )
 _MOTION_FEATURE: str = "speed"
+_LOG_AREA_FEATURE: str = "log_area"
+_ECCENTRICITY_FEATURE: str = "eccentricity"
+_INTENSITY_FEATURE: str = "intensity"
+_STANDARD_CLUSTER_METRICS: tuple[str, ...] = (
+    _ECCENTRICITY_FEATURE,
+    _LOG_AREA_FEATURE,
+    _INTENSITY_FEATURE,
+)
+_HIST_BINS: int = 48
+_RAINPOINT_MAX: int = 80
+_ECDF_POINTS: int = 300
 
 # 各阶段缺失时的提示（错误信息里必须点出该跑哪个 Stage，别让调用方猜）。
 _HINT_STAGE1: str = "请先跑 Stage1（biopheno.instances.run_stage1）"
@@ -661,6 +785,10 @@ class _StaticInputs:
 
     frame: pd.DataFrame  # instance_uid / umap_1 / umap_2 / day / fov / cluster
     features: pd.DataFrame  # instance_uid / area / eccentricity / intensity / speed
+    spatial: pd.DataFrame  # instance_uid / centroid_col / centroid_row / day / fov
+    all_features: pd.DataFrame  # instance_uid + Stage2 原始特征
+    tracks: pd.DataFrame
+    match_qc: dict
     metrics: dict
     module_expr: np.ndarray  # (N, n_modules)，行序 = Stage2 实例序 = frame 的行序
     cluster_map: dict[str, np.ndarray]
@@ -740,6 +868,59 @@ def _load_inputs(root: Path) -> _StaticInputs:
         )
     features = features.loc[[str(uid) for uid in frame["instance_uid"]]].reset_index(drop=True)
 
+    spatial_path = root / _INSTANCES_SUBDIR / _ALL_INSTANCES_FILE
+    spatial = _read_csv(spatial_path, _HINT_STAGE1)
+    _require_columns(
+        spatial,
+        ("instance_uid", "day", "fov", "centroid_row", "centroid_col"),
+        spatial_path,
+        _HINT_STAGE1,
+    )
+    spatial = spatial.set_index(spatial["instance_uid"].astype(str))
+    spatial_absent = [str(uid) for uid in frame["instance_uid"] if str(uid) not in spatial.index]
+    if spatial_absent:
+        _fail(
+            f"{len(spatial_absent)} 个 Stage5 实例在 Stage1 的 {spatial_path} 里找不到空间位置"
+            f"（如 {spatial_absent[:5]}）：空间回投图无法对齐，{_HINT_STAGE1}"
+        )
+    spatial = spatial.loc[[str(uid) for uid in frame["instance_uid"]]].reset_index(drop=True)
+    for column in ("centroid_row", "centroid_col"):
+        spatial[column] = pd.to_numeric(spatial[column], errors="coerce")
+
+    all_features_path = root / _FEATURES_SUBDIR / _ALL_FEATURES_FILE
+    all_features = _read_csv(all_features_path, "请先跑 Stage2（biopheno.features.run_stage2）")
+    _require_columns(all_features, ("instance_uid",), all_features_path, "请先跑 Stage2（biopheno.features.run_stage2）")
+    if all_features["instance_uid"].astype(str).duplicated().any():
+        _fail(f"Stage2 的 {all_features_path} 里 instance_uid 有重复：特征热图无法按实例对齐")
+    all_features = all_features.set_index(all_features["instance_uid"].astype(str))
+    feature_absent = [str(uid) for uid in frame["instance_uid"] if str(uid) not in all_features.index]
+    if feature_absent:
+        _fail(
+            f"{len(feature_absent)} 个 Stage5 实例在 Stage2 的 {all_features_path} 里找不到"
+            f"（如 {feature_absent[:5]}）：特征热图无法对齐"
+        )
+    all_features = all_features.loc[[str(uid) for uid in frame["instance_uid"]]].reset_index(drop=True)
+
+    tracks_path = root / _ANALYSIS_SUBDIR / _TRACKS_FILE
+    tracks = _read_csv(tracks_path, _HINT_STAGE6)
+    _require_columns(tracks, ("instance_uid", "track_id", "fov", "frame_idx"), tracks_path, _HINT_STAGE6)
+    tracks["instance_uid"] = tracks["instance_uid"].astype(str)
+    if tracks["instance_uid"].duplicated().any():
+        duplicated = tracks.loc[tracks["instance_uid"].duplicated(), "instance_uid"].astype(str).tolist()[:5]
+        _fail(f"Stage6 的 {tracks_path} 里 instance_uid 有重复（如 {duplicated}）：无法逐实例汇总 QC")
+    track_day = tracks.get("day")
+    if track_day is not None:
+        tracks = tracks.drop(columns=["day"])
+    tracks = tracks.merge(
+        frame[["instance_uid", "day"]].assign(instance_uid=lambda table: table["instance_uid"].astype(str)),
+        on="instance_uid",
+        how="left",
+        validate="one_to_one",
+    )
+    if tracks["day"].isna().any():
+        _fail(f"Stage6 的 tracks.csv 有 {int(tracks['day'].isna().sum())} 行无法对齐 Stage5 的 day")
+    match_qc = _read_json(root / _ANALYSIS_SUBDIR / _MATCH_QC_FILE, _HINT_STAGE6)
+
     module_expr = _read_npy(root / _MODULES_SUBDIR / _MODULE_EXPR_FILE, _HINT_STAGE4)
     if module_expr.ndim != 2:
         _fail(f"Stage4 的 module_expr.npy 不是二维（形状 {module_expr.shape}）：{_HINT_STAGE4}")
@@ -772,6 +953,10 @@ def _load_inputs(root: Path) -> _StaticInputs:
     return _StaticInputs(
         frame=frame,
         features=features,
+        spatial=spatial,
+        all_features=all_features,
+        tracks=tracks,
+        match_qc=match_qc,
         metrics=metrics,
         module_expr=module_expr,
         cluster_map=cluster_map,
@@ -785,7 +970,7 @@ def _load_inputs(root: Path) -> _StaticInputs:
 
 
 def _cluster_colour_map(clusters: np.ndarray) -> dict[int, tuple]:
-    """簇号 → 颜色：`coolwarm` 的 blue→red，按簇号升序排（1 = 最蓝 = 平均偏心率最小）。
+    """簇号 → 颜色：`coolwarm` 的 blue→red，按簇号升序排（1 = 最蓝 = 排序键的簇内均值最小端）。
 
     只有一个簇时取中间色（`coolwarm(0.5)`）：既不是"最蓝"也不是"最红"，避免读者把唯一的簇
     误读成排序的一端。
@@ -972,27 +1157,44 @@ def _density_fields(
 
 
 def _scatter_clusters(
-    ax, coords: np.ndarray, clusters: np.ndarray, colours: dict[int, tuple], size: float = 18.0
-) -> None:
+    ax,
+    coords: np.ndarray,
+    clusters: np.ndarray,
+    colours: dict[int, tuple],
+    size: float = _SCATTER_SIZE,
+    label_coords: np.ndarray | None = None,
+    label_clusters: np.ndarray | None = None,
+) -> dict[int, object]:
     """按簇着色画景观，并在每个簇的中位位置标上簇号（论文 Fig. 3b 的编号）。
 
-    点画一圈细黑边：`coolwarm` 的中点接近白色，中间那个簇在白底上会几乎看不见。
-    簇号用 `_F1_CLUSTER_LABEL_FONTSIZE` 号字（景观缩成方阵后小字读不出来），底下垫一块半透明白底，
-    压在密集点上也能看清。
+    显示参数走 `_SCATTER_*`（小点 + 半透明 + 无描边）：几千点以上不墨水饱和，密度靠 alpha 叠加显影。
+    画序按簇内实例数**降序**（大簇先画、小簇后画，小簇不被大簇压没）；返回 `{簇号: scatter 句柄}`，
+    调用方按簇号排序出图例——画序与图例序解耦，图例仍然是 1..K。
+
+    `label_coords` / `label_clusters`（缺省用散点自己的数据）：簇号标注用的坐标与标签。
     """
-    for cluster in sorted(colours):
+    coords = np.asarray(coords, dtype=np.float64)
+    clusters = np.asarray(clusters, dtype=np.int64)
+    draw_order = sorted(colours, key=lambda cluster: -int(np.sum(clusters == cluster)))
+    handles: dict[int, object] = {}
+    for cluster in draw_order:
         mask = clusters == cluster
-        ax.scatter(
+        handles[cluster] = ax.scatter(
             coords[mask, 0],
             coords[mask, 1],
             s=size,
             c=[colours[cluster]],
-            alpha=0.9,
-            edgecolors="0.15",
-            linewidths=0.3,
+            alpha=_SCATTER_ALPHA,
+            edgecolors="0.15" if _SCATTER_EDGEWIDTH > 0.0 else "none",
+            linewidths=_SCATTER_EDGEWIDTH,
             label=f"簇 {cluster} (n={int(mask.sum())})",
         )
-        centre = np.median(coords[mask], axis=0)
+    label_coords = coords if label_coords is None else np.asarray(label_coords, dtype=np.float64)
+    label_clusters = clusters if label_clusters is None else np.asarray(label_clusters, dtype=np.int64)
+    # 标注按"标注数据"里的全部簇画（可能多于散点里出现的簇），簇号底下垫半透明白底：压在密集点上也能看清
+    for cluster in sorted(int(k) for k in np.unique(label_clusters)):
+        mask = label_clusters == cluster
+        centre = np.median(label_coords[mask], axis=0)
         ax.text(
             centre[0],
             centre[1],
@@ -1006,6 +1208,7 @@ def _scatter_clusters(
         )
     ax.set_xlabel("UMAP 1")
     ax.set_ylabel("UMAP 2")
+    return handles
 
 
 def _square_view(ax, coords: np.ndarray, margin: float = _F1_VIEW_MARGIN) -> None:
@@ -1041,6 +1244,19 @@ def _f1_patch_grid(n_clusters: int) -> tuple[int, int, int]:
     return per_row, rows, 2 * per_row
 
 
+def _ordering_phrase(metrics: dict) -> str:
+    """从 `kmeans_metrics.json` 的排序口径拼出"簇号怎么排"的短语（如"平均偏心率递增"）。
+
+    读 `ordering_score`（键名迁移前的旧产物回落到 `eccentricity_score`，其语义本就是偏心率）；
+    两处都没有就用默认短语——这是说明性文案，不值得为它报错。
+    """
+    ordering = metrics.get("ordering_score") or metrics.get("eccentricity_score") or {}
+    feature = str(ordering.get("feature") or "moment_eccentricity")
+    direction = "递减" if str(ordering.get("order") or "ascending") == "descending" else "递增"
+    display = "偏心率" if feature == "moment_eccentricity" else feature
+    return f"平均{display}{direction}"
+
+
 def _plot_f1(
     path: Path,
     coords: np.ndarray,
@@ -1048,14 +1264,31 @@ def _plot_f1(
     panels: dict[int, _ClusterPanel],
     k: int | None = None,
     small_note: str | None = None,
+    view_coords: np.ndarray | None = None,
+    label_coords: np.ndarray | None = None,
+    label_clusters: np.ndarray | None = None,
+    note: str | None = None,
+    order_phrase: str = _DEFAULT_ORDER_PHRASE,
 ) -> Path:
     """F1：UMAP 按簇着色（编号 + blue→red）+ 每簇 4 张代表图（原始尺寸、标准化尺寸两版）。
 
     版式：左边一块**方形**的 UMAP（1:1，见 `_square_view`），右边把代表图铺进约 4 行
     （`_f1_patch_grid`），图幅按 patch 面板的边长反推——不按簇数拉高，景观因此不会被纵向拉长。
+
+    显示层变体（剔除小实例 / 按指标重编号）共用本函数，多出的三个口径参数：
+
+    - `view_coords`：`_square_view` 的坐标范围用哪份坐标（缺省 = `coords`）。变体图传**所属族的全量
+      坐标**，与主图、其余变体的方框完全一致，才能直接对比。
+    - `label_coords` / `label_clusters`：簇号标注用的数据（缺省 = `coords` / `clusters`）。
+    - `note`：追加到总标题的口径说明（指标重编号或过滤说明）。
+
+    右侧代表图的格数按 `panels` 的键排；指标变体只重编号，不改变簇成员。
     """
-    colours = _cluster_colour_map(clusters)
-    cluster_ids = sorted(colours)
+    # 配色的基集合 = 散点里出现的簇 ∪ panels 的键。过滤变体抽空某个簇时，剩余簇颜色不漂移。
+    colour_basis = sorted({int(k) for k in np.unique(clusters)} | set(panels))
+    colours = _cluster_colour_map(np.asarray(colour_basis, dtype=np.int64))
+    cluster_ids = sorted(panels)
+    view = np.asarray(coords if view_coords is None else view_coords, dtype=np.float64)
     per_row, n_rows, n_panel_cols = _f1_patch_grid(len(cluster_ids))
     cell = _F1_PATCH_CELL_IN
     right_w = n_panel_cols * cell
@@ -1066,9 +1299,12 @@ def _plot_f1(
     with _open_figure(figsize=(left_w + right_w + 1.1, right_h + 1.0)) as fig:
         outer = fig.add_gridspec(1, 2, width_ratios=[left_w, right_w], wspace=0.06)
         ax_map = fig.add_subplot(outer[0])
-        _scatter_clusters(ax_map, coords, clusters, colours)
-        _square_view(ax_map, coords)
-        ax_map.legend(fontsize=7, loc="best", framealpha=0.85)
+        handles = _scatter_clusters(
+            ax_map, coords, clusters, colours, label_coords=label_coords, label_clusters=label_clusters
+        )
+        _square_view(ax_map, view)
+        # 图例按簇号排序（画序是按簇大小降序的，直接 auto-legend 会跟着画序走）
+        ax_map.legend(handles=[handles[cluster] for cluster in sorted(handles)], fontsize=7, loc="best", framealpha=0.85)
         ax_map.set_title("UMAP 表型景观（按表型簇着色，坐标 1:1）", fontsize=10)
         inner = outer[1].subgridspec(n_rows, n_panel_cols, wspace=0.10, hspace=0.32)
         for index, cluster in enumerate(cluster_ids):
@@ -1092,38 +1328,80 @@ def _plot_f1(
         fig.suptitle(
             f"F1 · 表型景观与每簇代表图（K={len(cluster_ids)}"
             f"{f'，elbow 选定 K={int(k)}' if k is not None else ''}；"
-            f"簇号 1..K 蓝→红 = 平均偏心率递增；代表图 = {_REPRESENTATIVE_RULE}"
-            f"{f'，{small_note}' if small_note else ''}）",
+            f"簇号 1..K 蓝→红 = {order_phrase}；代表图 = {_REPRESENTATIVE_RULE}"
+            f"{f'，{small_note}' if small_note else ''}"
+            f"{f'；{note}' if note else ''}）",
             fontsize=10,
         )
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
 
 
-def _plot_f2(path: Path, coords: np.ndarray, days, fovs) -> Path:
-    """F2：同一景观分别按 day 与按 fov 着色（看景观是否被天数/视野主导）。"""
+def _plot_f2(
+    path: Path,
+    coords: np.ndarray,
+    days,
+    fovs,
+    view_coords: np.ndarray | None = None,
+    note: str | None = None,
+    colour_days=None,
+    colour_fovs=None,
+) -> Path:
+    """F2：同一景观分别按 day 与按 fov 着色（看景观是否被天数/视野主导）。
+
+    显示层变体（剔除小实例）共用本函数：`view_coords` 给定时，坐标范围按它固定
+    （变体图与主图、其余变体同一坐标系，才能直接对比）；`note` 追加到总标题的口径说明。
+    散点显示参数与画序口径同 `_scatter_clusters`（小点 + 半透明 + 无描边、大类先画），
+    图例仍按类别名排序。
+
+    `colour_days` / `colour_fovs`（缺省用 `days` / `fovs` 自己）：**配色**的基集合。
+    变体图必须传全量的天/视野——类别色按名字排序取 `_CATEGORY_COLOURS`，若按子集配色，
+    某个类别被抽空/过滤空时其余类别的颜色会移位，变体与主图就对不上了。
+    """
+    view = np.asarray(coords if view_coords is None else view_coords, dtype=np.float64)
     with _open_figure(figsize=(12.0, 4.8)) as fig:
         axes = np.atleast_1d(fig.subplots(1, 2, squeeze=False)).ravel()
-        for ax, values, name in ((axes[0], days, "day"), (axes[1], fovs, "fov")):
+        for ax, values, name, colour_basis in (
+            (axes[0], days, "day", colour_days if colour_days is not None else days),
+            (axes[1], fovs, "fov", colour_fovs if colour_fovs is not None else fovs),
+        ):
             values = np.asarray([str(value) for value in values])
-            colours = _category_colour_map(values)
-            for category in sorted(colours):
+            colours = _category_colour_map(np.asarray([str(value) for value in colour_basis]))
+            draw_order = sorted(colours, key=lambda category: -int(np.sum(values == category)))
+            handles: dict[str, object] = {}
+            for category in draw_order:
                 mask = values == category
-                ax.scatter(
+                handles[category] = ax.scatter(
                     coords[mask, 0],
                     coords[mask, 1],
-                    s=18.0,
+                    s=_SCATTER_SIZE,
                     c=[colours[category]],
-                    alpha=0.9,
-                    edgecolors="0.15",
-                    linewidths=0.3,
+                    alpha=_SCATTER_ALPHA,
+                    edgecolors="0.15" if _SCATTER_EDGEWIDTH > 0.0 else "none",
+                    linewidths=_SCATTER_EDGEWIDTH,
                     label=f"{category} (n={int(mask.sum())})",
                 )
+            if view_coords is not None:
+                # 变体图固定坐标范围（x/y 各自留 _F1_VIEW_MARGIN 的边，与主图的 autoscale 不同但跨变体一致）
+                low = view.min(axis=0)
+                high = view.max(axis=0)
+                pad = _F1_VIEW_MARGIN * np.where(high - low > 0.0, high - low, 1.0)
+                ax.set_xlim(float(low[0] - pad[0]), float(high[0] + pad[0]))
+                ax.set_ylim(float(low[1] - pad[1]), float(high[1] + pad[1]))
             ax.set_xlabel("UMAP 1")
             ax.set_ylabel("UMAP 2")
             ax.set_title(f"按 {name} 着色", fontsize=10)
-            ax.legend(fontsize=7, loc="best", framealpha=0.85, title=name)
-        fig.suptitle(f"F2 · 同一 UMAP 景观按 day / fov 着色（{len(coords)} 个实例）", fontsize=10)
+            ax.legend(
+                handles=[handles[category] for category in sorted(handles)],
+                fontsize=7,
+                loc="best",
+                framealpha=0.85,
+                title=name,
+            )
+        fig.suptitle(
+            f"F2 · 同一 UMAP 景观按 day / fov 着色（{len(coords)} 个实例{f'；{note}' if note else ''}）",
+            fontsize=10,
+        )
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
 
@@ -1221,6 +1499,162 @@ def _bar_with_error(ax, clusters: np.ndarray, values: np.ndarray, colours: dict[
         ax.set_xticklabels([f"簇 {cluster}" for cluster in cluster_ids], fontsize=8)
     ax.set_ylabel(ylabel)
     ax.grid(axis="y", alpha=0.25, linewidth=0.4)
+
+
+def _add_deprecated_footer(fig, figure_name: str) -> None:
+    """给历史兼容图加页脚“已废弃”（放在画布内，避免 tight bbox 裁掉）。"""
+    if str(figure_name) not in _DEPRECATED_FIGURES:
+        return
+    fig.text(
+        0.5,
+        0.012,
+        _DEPRECATED_FOOTER_TEXT,
+        ha="center",
+        va="bottom",
+        fontsize=8,
+        color="#9b1c1c",
+        bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "alpha": 0.85, "linewidth": 0},
+    )
+
+
+def _day_sort_key(day: str) -> tuple[int, int, str]:
+    """day 排序：`dayN` 先按 N，再按字符串；其余名字按字符串。"""
+    label = str(day)
+    head = label.lower()
+    if head.startswith("day") and head[3:].isdigit():
+        return (0, int(head[3:]), label)
+    return (1, 0, label)
+
+
+def _metric_values(features: pd.DataFrame, column: str) -> tuple[np.ndarray, str]:
+    """拿到指标列（`log_area` 缺失时由 area 推导），返回 `(values, source_note)`。"""
+    if column in features.columns:
+        return np.asarray(features[column], dtype=np.float64), f"来源：{column}"
+    if column == _LOG_AREA_FEATURE and "area" in features.columns:
+        area = np.asarray(features["area"], dtype=np.float64)
+        out = np.full(len(area), np.nan, dtype=np.float64)
+        valid = np.isfinite(area) & (area > 0.0)
+        out[valid] = np.log(area[valid])
+        return out, "来源：由 area 推导（兼容旧产物）"
+    return np.full(len(features), np.nan, dtype=np.float64), f"来源缺失：{column}"
+
+
+def _normalise_cluster_metric(feature: object) -> str:
+    """把 Stage5 的 feature 名归一到 F1 的三种标准指标。未知指标保持原名。"""
+    label = str(feature).strip().lower().replace(" ", "_")
+    aliases = {
+        "eccentricity": _ECCENTRICITY_FEATURE,
+        "moment_eccentricity": _ECCENTRICITY_FEATURE,
+        "log_area": _LOG_AREA_FEATURE,
+        "log(area)": _LOG_AREA_FEATURE,
+        "intensity": _INTENSITY_FEATURE,
+        "mean_intensity": _INTENSITY_FEATURE,
+    }
+    return aliases.get(label, label)
+
+
+def _relabel_clusters_by_metric(
+    clusters: np.ndarray, features: pd.DataFrame, metric: str
+) -> np.ndarray:
+    """仅按现有簇的指标均值重新编号，保持 UMAP 坐标与簇成员不变。"""
+    clusters = np.asarray(clusters, dtype=np.int64)
+    values, source_note = _metric_values(features, metric)
+    if values.shape != clusters.shape:
+        _fail(
+            f"F1 按 {metric} 重编号时，指标有 {values.size} 行、簇标签有 {clusters.size} 行："
+            "两者没有按 instance_uid 对齐"
+        )
+    means: list[tuple[float, int]] = []
+    for cluster in sorted(int(value) for value in np.unique(clusters)):
+        sample = values[clusters == cluster]
+        finite = sample[np.isfinite(sample)]
+        if finite.size == 0:
+            _fail(
+                f"F1 无法按 {metric} 重编号：簇 {cluster} 没有任何有限指标值"
+                f"（{source_note}），请检查 Stage5 的 per_instance_features.csv"
+            )
+        means.append((float(np.mean(finite)), cluster))
+    mapping = {old: new for new, (_mean, old) in enumerate(sorted(means), start=1)}
+    return np.asarray([mapping[int(cluster)] for cluster in clusters], dtype=np.int64)
+
+
+def _shared_histogram_bins(values: np.ndarray, bins: int, column: str) -> np.ndarray:
+    """全图共用 bin 边界（常量列也给出非零范围，避免直方图退化）。"""
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return np.linspace(0.0, 1.0, bins + 1)
+    low = float(np.min(finite))
+    high = float(np.max(finite))
+    if column == "eccentricity":
+        low, high = 0.0, 1.0
+    if not np.isfinite(low) or not np.isfinite(high):
+        return np.linspace(0.0, 1.0, bins + 1)
+    if low == high:
+        span = max(abs(low) * 0.05, 0.5)
+        low -= span
+        high += span
+    return np.linspace(low, high, bins + 1)
+
+
+def _plot_metric_histograms(path: Path, frame: pd.DataFrame, features: pd.DataFrame, column: str, title: str) -> Path:
+    """输出 fov × day 指标直方图矩阵：行是孔位，列是采样天数。"""
+    values, source_note = _metric_values(features, column)
+    days = sorted({str(day) for day in frame["day"]}, key=_day_sort_key)
+    fovs = sorted({str(fov) for fov in frame["fov"]})
+    bins = _shared_histogram_bins(values, _HIST_BINS, column)
+    grouped = frame[["day", "fov"]].astype(str)
+
+    ymax = 0.0
+    for day in days:
+        for fov in fovs:
+            mask = (grouped["day"] == day) & (grouped["fov"] == fov)
+            sample = values[np.asarray(mask, dtype=bool)]
+            sample = sample[np.isfinite(sample)]
+            if sample.size == 0:
+                continue
+            hist, _ = np.histogram(sample, bins=bins, density=True)
+            if hist.size:
+                ymax = max(ymax, float(np.max(hist)))
+    ymax = ymax * 1.1 if ymax > 0.0 else 1.0
+
+    with _open_figure(figsize=(max(8.0, 3.2 * len(days)), max(4.0, 2.8 * len(fovs) + 1.0))) as fig:
+        axes = np.atleast_1d(fig.subplots(len(fovs), len(days), squeeze=False, sharex=True, sharey=True))
+        finite_total = int(np.isfinite(values).sum())
+        dropped_total = int(len(values) - finite_total)
+        for fov_index, fov in enumerate(fovs):
+            for day_index, day in enumerate(days):
+                ax = axes[fov_index, day_index]
+                mask = (grouped["day"] == day) & (grouped["fov"] == fov)
+                sample = values[np.asarray(mask, dtype=bool)]
+                sample = sample[np.isfinite(sample)]
+                if sample.size:
+                    ax.hist(
+                        sample,
+                        bins=bins,
+                        density=True,
+                        rwidth=0.5,
+                        color="#4c78a8",
+                        alpha=0.85,
+                        edgecolor="black",
+                        linewidth=0.35,
+                    )
+                else:
+                    ax.text(0.5, 0.5, "无有效数据", ha="center", va="center", fontsize=8, transform=ax.transAxes)
+                ax.set_xlim(float(bins[0]), float(bins[-1]))
+                ax.set_ylim(0.0, ymax)
+                ax.set_title(f"{day} · n={int(sample.size)}", fontsize=8)
+                if day_index == 0:
+                    ax.set_ylabel(f"{fov}\n概率密度", fontsize=8)
+                if fov_index == len(fovs) - 1:
+                    ax.set_xlabel(column, fontsize=8)
+                ax.grid(axis="y", alpha=0.22, linewidth=0.35)
+        fig.suptitle(
+            f"{title}（孔位×day 直方图，行=孔位/视野、列=day；共 {len(fovs)}×{len(days)} 面板；bin={_HIST_BINS}；"
+            f"有效值 {finite_total}/{len(values)}，剔除非有限 {dropped_total}；{source_note}）",
+            fontsize=9,
+        )
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
 
 
 def _plot_f4(path: Path, type_scores: np.ndarray, scope_scores: np.ndarray, source: str) -> Path:
@@ -1411,6 +1845,7 @@ def _plot_f5(path: Path, module_expr: np.ndarray, clusters: np.ndarray, state: _
         # 模块自己的色块里取的；若拿 original 列序的 module_labels 去索引 dendrogram 列序的 colorbar，
         # 拿到的会是别的模块的颜色。
         handles = []
+        drawn = None
         position = 0
         for module, count in state.module_counts.items():
             colour = state.strip[position]
@@ -1438,6 +1873,7 @@ def _plot_f5(path: Path, module_expr: np.ndarray, clusters: np.ndarray, state: _
         ax_expr.set_title(f"簇 × 模块表达（PC1 均值，{len(cluster_ids)} × {expr.shape[1]}）", fontsize=9)
         fig.colorbar(expr_image, ax=ax_expr, fraction=0.04, pad=0.02, label="模块表达 PC1 均值")
         fig.suptitle(f"F5 · SAM 模块（{n_features} 个特征 → {len(state.module_counts)} 个模块）", fontsize=10)
+        _add_deprecated_footer(fig, _FIG_F5)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
 
@@ -1490,6 +1926,7 @@ def _plot_f6(path: Path, features: pd.DataFrame, clusters: np.ndarray) -> Path:
             transform=ax_motion.transAxes,
         )
         fig.suptitle("F6 · 每簇可解释特征（原生量纲；motion 被有意跳过）", fontsize=10)
+        _add_deprecated_footer(fig, _FIG_F6)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
 
@@ -1530,26 +1967,706 @@ def _plot_f6b(path: Path, clusters: np.ndarray, days) -> Path:
         ax.legend(title="day", fontsize=8, loc="upper right", framealpha=0.85)
         ax.set_title("每簇的 day 组成（若某簇被单一天数占满，说明景观可能主要由天数驱动）", fontsize=9)
         fig.suptitle(f"F6b · 每簇 day 组成（{len(cluster_ids)} 个簇，{len(days)} 个实例）", fontsize=10)
+        _add_deprecated_footer(fig, _FIG_F6B)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
+
+
+def _robust_metric_limits(values: np.ndarray) -> tuple[float, float]:
+    """取有效值 1%/99% 分位数；常量列给非零范围。"""
+    finite = np.asarray(values, dtype=np.float64)
+    finite = finite[np.isfinite(finite)]
+    if finite.size == 0:
+        return 0.0, 1.0
+    low, high = (float(value) for value in np.quantile(finite, (0.01, 0.99)))
+    if low == high:
+        span = max(abs(low) * 0.05, 0.5)
+        low -= span
+        high += span
+    return low, high
+
+
+def _plot_umap_metric(
+    path: Path,
+    coords: np.ndarray,
+    features: pd.DataFrame,
+    column: str,
+    label: str,
+    cmap: str,
+    view_coords: np.ndarray | None = None,
+) -> Path:
+    """同一 UMAP 连续着色，不改变嵌入、簇成员或统计口径。"""
+    coords = np.asarray(coords, dtype=np.float64)
+    values, source_note = _metric_values(features, column)
+    finite = np.isfinite(values)
+    low, high = _robust_metric_limits(values)
+    with _open_figure(figsize=(7.0, 6.3)) as fig:
+        ax = fig.subplots(1, 1)
+        drawn = ax.scatter(
+            coords[finite, 0],
+            coords[finite, 1],
+            c=values[finite],
+            cmap=cmap,
+            vmin=low,
+            vmax=high,
+            s=_SCATTER_SIZE,
+            alpha=0.55,
+            edgecolors="none",
+            rasterized=True,
+        )
+        if (~finite).any():
+            ax.scatter(
+                coords[~finite, 0],
+                coords[~finite, 1],
+                s=_SCATTER_SIZE,
+                facecolor="#d0d0d0",
+                edgecolors="none",
+                alpha=0.25,
+                label="非有限值",
+            )
+        _square_view(ax, coords if view_coords is None else view_coords)
+        ax.set_xlabel("UMAP 1")
+        ax.set_ylabel("UMAP 2")
+        ax.set_title(f"UMAP 连续指标：{label}")
+        fig.colorbar(drawn, ax=ax, fraction=0.045, pad=0.03, label=label)
+        if (~finite).any():
+            ax.legend(loc="best", fontsize=7)
+        fig.suptitle(
+            f"{label} 连续着色；有效值 {int(finite.sum())}/{len(values)}，"
+            f"色标取 1%–99% 分位数 [{low:.4g}, {high:.4g}]；{source_note}",
+            fontsize=9,
+        )
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_spatial_metric(
+    path: Path,
+    frame: pd.DataFrame,
+    spatial: pd.DataFrame,
+    values: np.ndarray,
+    title: str,
+    *,
+    discrete: bool,
+) -> Path:
+    """把实例质心按 day × fov 回投到原图坐标系。"""
+    days = sorted({str(day) for day in frame["day"]}, key=_day_sort_key)
+    fovs = sorted({str(fov) for fov in frame["fov"]})
+    x = spatial["centroid_col"].to_numpy(dtype=np.float64)
+    y = spatial["centroid_row"].to_numpy(dtype=np.float64)
+    finite_xy = np.isfinite(x) & np.isfinite(y)
+    xlim = (0.0, float(np.nanmax(x)) * 1.03) if finite_xy.any() else (0.0, 1.0)
+    ylim = (float(np.nanmax(y)) * 1.03, 0.0) if finite_xy.any() else (1.0, 0.0)
+    grouped = frame[["day", "fov"]].astype(str)
+    with _open_figure(figsize=(max(8.0, 3.0 * len(days)), max(4.0, 2.8 * len(fovs) + 1.0))) as fig:
+        axes = np.atleast_1d(fig.subplots(len(fovs), len(days), squeeze=False))
+        handles = []
+        if discrete:
+            colours = _cluster_colour_map(np.asarray(values, dtype=np.int64))
+        else:
+            low, high = _robust_metric_limits(values)
+        for fov_index, fov in enumerate(fovs):
+            for day_index, day in enumerate(days):
+                ax = axes[fov_index, day_index]
+                mask = np.asarray((grouped["day"] == day) & (grouped["fov"] == fov), dtype=bool) & finite_xy
+                if not mask.any():
+                    ax.text(0.5, 0.5, "无有效空间数据", ha="center", va="center", fontsize=8, transform=ax.transAxes)
+                elif discrete:
+                    for cluster in sorted(int(k) for k in np.unique(values[mask])):
+                        select = mask & (values == cluster)
+                        handle = ax.scatter(
+                            x[select], y[select], s=14, color=colours[cluster],
+                            edgecolors="none", alpha=0.75, label=f"簇 {cluster}",
+                        )
+                        handles.append(handle)
+                else:
+                    drawn = ax.scatter(
+                        x[mask], y[mask], c=values[mask], cmap="viridis",
+                        vmin=low, vmax=high, s=14, edgecolors="none", alpha=0.75,
+                    )
+                ax.set_xlim(*xlim)
+                ax.set_ylim(*ylim)
+                ax.set_aspect("equal", adjustable="box")
+                ax.set_title(f"{day} · n={int(mask.sum())}", fontsize=8)
+                if day_index == 0:
+                    ax.set_ylabel(f"{fov}\nrow", fontsize=8)
+                if fov_index == len(fovs) - 1:
+                    ax.set_xlabel("column", fontsize=8)
+        if discrete:
+            unique_handles = {}
+            for handle in handles:
+                unique_handles.setdefault(str(handle.get_label()), handle)
+            if unique_handles:
+                fig.legend(unique_handles.values(), unique_handles.keys(), loc="lower center", ncol=min(6, len(unique_handles)))
+        elif drawn is not None:
+            fig.colorbar(drawn, ax=list(axes.ravel()), fraction=0.025, pad=0.02, label="log(area)")
+        fig.suptitle(f"{title}（行=孔位/视野、列=day；点=实例质心，坐标来自 Stage1 原图坐标系）", fontsize=9)
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_day0_relative_change(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    """每个 fov 相对自身 day0 的指标中位数变化热图。"""
+    days = sorted({str(day) for day in frame["day"]}, key=_day_sort_key)
+    later_days = [day for day in days if day != "day0"]
+    fovs = sorted({str(fov) for fov in frame["fov"]})
+    metrics = (_LOG_AREA_FEATURE, _ECCENTRICITY_FEATURE, _INTENSITY_FEATURE)
+    labels = [f"{metric}\n{day}" for metric in metrics for day in later_days]
+    matrix = np.full((len(fovs), len(labels)), np.nan, dtype=np.float64)
+    counts = np.zeros_like(matrix, dtype=np.int64)
+    has_baseline = np.zeros(len(fovs), dtype=bool)
+    grouped = frame[["day", "fov"]].astype(str)
+    for metric_index, metric in enumerate(metrics):
+        values, _ = _metric_values(features, metric)
+        for fov_index, fov in enumerate(fovs):
+            baseline_mask = (grouped["day"] == "day0") & (grouped["fov"] == fov)
+            baseline = values[np.asarray(baseline_mask, dtype=bool)]
+            baseline = baseline[np.isfinite(baseline)]
+            if baseline.size == 0:
+                continue
+            has_baseline[fov_index] = True
+            baseline_median = float(np.median(baseline))
+            for day_index, day in enumerate(later_days):
+                mask = (grouped["day"] == day) & (grouped["fov"] == fov)
+                sample = values[np.asarray(mask, dtype=bool)]
+                sample = sample[np.isfinite(sample)]
+                column = metric_index * len(later_days) + day_index
+                counts[fov_index, column] = int(sample.size)
+                if sample.size == 0:
+                    continue
+                current = float(np.median(sample))
+                if metric == _INTENSITY_FEATURE:
+                    if baseline_median == 0.0:
+                        continue
+                    matrix[fov_index, column] = 100.0 * (current - baseline_median) / abs(baseline_median)
+                else:
+                    matrix[fov_index, column] = current - baseline_median
+    finite = np.abs(matrix[np.isfinite(matrix)])
+    vmax = float(np.max(finite)) if finite.size and float(np.max(finite)) > 0.0 else 1.0
+    with _open_figure(figsize=(max(8.0, 1.35 * len(labels)), max(4.0, 0.75 * len(fovs) + 1.5))) as fig:
+        ax = fig.subplots(1, 1)
+        image = ax.imshow(np.ma.masked_invalid(matrix), cmap="coolwarm", vmin=-vmax, vmax=vmax, aspect="auto")
+        ax.set_xticks(np.arange(len(labels)), labels, rotation=45, ha="right", fontsize=8)
+        ax.set_yticks(np.arange(len(fovs)), fovs)
+        for row in range(matrix.shape[0]):
+            for column in range(matrix.shape[1]):
+                value = matrix[row, column]
+                if not np.isfinite(value):
+                    text = "基线缺失" if not has_baseline[row] else "无数据"
+                else:
+                    text = f"{value:+.2g}\n(n={counts[row, column]})"
+                ax.text(column, row, text, ha="center", va="center", fontsize=7, color="black")
+        fig.colorbar(image, ax=ax, label="相对 day0 的变化；intensity 为百分比，其余为中位数差")
+        ax.set_title("F20 · 各孔位相对自身 day0 的指标变化")
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_umap_centroid_trajectories(path: Path, frame: pd.DataFrame) -> Path:
+    """每个 fov/day 的 UMAP 质心及真实 day 连接轨迹。"""
+    coords = frame[["umap_1", "umap_2"]].to_numpy(dtype=np.float64)
+    table = frame.groupby(["fov", "day"], sort=False).agg(
+        umap_1=("umap_1", "mean"), umap_2=("umap_2", "mean"), n=("instance_uid", "size")
+    ).reset_index()
+    colours = _category_colour_map(np.asarray(sorted(table["fov"].astype(str).unique()), dtype=str))
+    sizes = table["n"].to_numpy(dtype=np.float64)
+    size_scale = 60.0 / max(float(np.max(sizes)), 1.0)
+    with _open_figure(figsize=(7.5, 6.5)) as fig:
+        ax = fig.subplots(1, 1)
+        ax.scatter(coords[:, 0], coords[:, 1], s=3, color="#d0d0d0", alpha=0.20, edgecolors="none")
+        handles = []
+        for fov in sorted(table["fov"].astype(str).unique()):
+            subset = table[table["fov"].astype(str) == fov].copy()
+            subset["_sort"] = subset["day"].astype(str).map(lambda value: _day_sort_key(value)[1])
+            subset = subset.sort_values("_sort")
+            ax.plot(subset["umap_1"], subset["umap_2"], color=colours[fov], linewidth=1.5, alpha=0.8)
+            handle = ax.scatter(
+                subset["umap_1"], subset["umap_2"],
+                s=subset["n"].to_numpy(dtype=np.float64) * size_scale,
+                color=colours[fov], edgecolors="white", linewidths=0.6, label=fov, zorder=3,
+            )
+            handles.append(handle)
+            for row in subset.itertuples():
+                ax.text(row.umap_1, row.umap_2, str(row.day), fontsize=7, ha="center", va="center")
+        _square_view(ax, coords)
+        ax.set_xlabel("UMAP 1")
+        ax.set_ylabel("UMAP 2")
+        ax.legend(handles=handles, loc="best", fontsize=8)
+        ax.set_title("F21 · 各孔位 UMAP 质心轨迹（点大小=实例数）")
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_cluster_feature_heatmap(path: Path, frame: pd.DataFrame, all_features: pd.DataFrame) -> Path:
+    """簇 × 可解释原始特征：列内标准化配色，单元格保留原始均值。"""
+    candidates = (
+        "area", "log_area", "moment_eccentricity", "solidity", "extent", "perimeter",
+        "major_minor_axis_ratio", "mean_intensity", "stddev_intensity",
+    )
+    columns = [column for column in candidates if column in all_features.columns]
+    if not columns:
+        _fail("Stage2 的 all_features.csv 中没有可解释特征热图所需的任何白名单列")
+    clusters = frame["cluster"].to_numpy(dtype=np.int64)
+    cluster_ids = sorted(int(cluster) for cluster in np.unique(clusters))
+    raw = np.full((len(cluster_ids), len(columns)), np.nan, dtype=np.float64)
+    normalised = np.full_like(raw, np.nan)
+    for row, cluster in enumerate(cluster_ids):
+        sample = all_features.loc[clusters == cluster, columns].apply(pd.to_numeric, errors="coerce")
+        raw[row] = sample.mean(axis=0, skipna=True).to_numpy(dtype=np.float64)
+    for column in range(raw.shape[1]):
+        finite = raw[:, column][np.isfinite(raw[:, column])]
+        if finite.size == 0:
+            continue
+        mean = float(np.mean(finite))
+        std = float(np.std(finite))
+        normalised[:, column] = (raw[:, column] - mean) / std if std > 0.0 else 0.0
+    limit = max(float(np.nanmax(np.abs(normalised))) if np.isfinite(normalised).any() else 1.0, 1.0)
+    with _open_figure(figsize=(max(8.0, 1.1 * len(columns)), max(4.0, 0.7 * len(cluster_ids) + 1.5))) as fig:
+        ax = fig.subplots(1, 1)
+        image = ax.imshow(
+            np.ma.masked_invalid(normalised), cmap="coolwarm", vmin=-limit, vmax=limit, aspect="auto"
+        )
+        ax.set_xticks(np.arange(len(columns)), columns, rotation=45, ha="right", fontsize=8)
+        ax.set_yticks(np.arange(len(cluster_ids)), [f"簇 {cluster}" for cluster in cluster_ids])
+        for row in range(raw.shape[0]):
+            for column in range(raw.shape[1]):
+                value = raw[row, column]
+                ax.text(
+                    column, row, "—" if not np.isfinite(value) else f"{value:.3g}",
+                    ha="center", va="center", fontsize=7, color="black",
+                )
+        fig.colorbar(image, ax=ax, label="列内标准化（按簇均值）")
+        ax.set_title("F22 · 表型簇 × 原始可解释特征（颜色=列内标准化，数字=原始均值）")
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _finite_distribution_samples(
+    frame: pd.DataFrame, features: pd.DataFrame, column: str
+) -> tuple[dict[str, dict[str, np.ndarray]], str, list[str], list[str]]:
+    values, source_note = _metric_values(features, column)
+    days = sorted({str(day) for day in frame["day"]}, key=_day_sort_key)
+    fovs = sorted({str(fov) for fov in frame["fov"]})
+    grouped = frame[["day", "fov"]].astype(str)
+    samples: dict[str, dict[str, np.ndarray]] = {}
+    for fov in fovs:
+        samples[fov] = {}
+        for day in days:
+            mask = np.asarray((grouped["day"] == day) & (grouped["fov"] == fov), dtype=bool)
+            sample = np.asarray(values[mask], dtype=np.float64)
+            samples[fov][day] = sample[np.isfinite(sample)]
+    return samples, source_note, days, fovs
+
+
+def _distribution_grid(n_panels: int) -> tuple[int, int]:
+    """Limit wide distribution figures by wrapping many FOV panels into rows."""
+    if n_panels < 1:
+        raise ValueError("分布图至少需要一个 FOV 面板")
+    ncols = min(_DISTRIBUTION_MAX_COLS, n_panels)
+    return ncols, int(math.ceil(n_panels / ncols))
+
+
+def _plot_ecdf(path: Path, frame: pd.DataFrame, features: pd.DataFrame, column: str, label: str) -> Path:
+    samples, source_note, days, fovs = _finite_distribution_samples(frame, features, column)
+    all_values = np.concatenate(
+        [sample for by_day in samples.values() for sample in by_day.values() if sample.size]
+    ) if any(sample.size for by_day in samples.values() for sample in by_day.values()) else np.array([])
+    low, high = _robust_metric_limits(all_values)
+    colours = _category_colour_map(days)
+    ncols, nrows = _distribution_grid(len(fovs))
+    figsize = (ncols * _DISTRIBUTION_PANEL_WIDTH, nrows * _DISTRIBUTION_PANEL_HEIGHT + 0.6)
+    with _open_figure(figsize=figsize) as fig:
+        axes = np.atleast_1d(fig.subplots(nrows, ncols, squeeze=False, sharex=True, sharey=True)).ravel()
+        for ax, fov in zip(axes, fovs):
+            for day in days:
+                sample = np.sort(samples[fov][day])
+                if sample.size == 0:
+                    continue
+                if sample.size <= _ECDF_POINTS:
+                    positions = np.arange(sample.size, dtype=np.int64)
+                else:
+                    positions = np.linspace(0, sample.size - 1, _ECDF_POINTS).astype(np.int64)
+                x = sample[positions]
+                y = (positions + 1).astype(np.float64) / sample.size
+                ax.step(x, y, where="post", color=colours[day], linewidth=1.5, label=day)
+            ax.axhline(0.5, color="#777777", linestyle="--", linewidth=0.7)
+            ax.set_xlim(low, high)
+            ax.set_ylim(0.0, 1.0)
+            ax.set_title(f"{fov}", fontsize=9)
+            ax.set_xlabel(label, fontsize=8)
+            ax.grid(alpha=0.2, linewidth=0.35)
+            ax.legend(loc="lower right", fontsize=7, framealpha=0.85)
+        for ax in axes[len(fovs):]:
+            ax.set_visible(False)
+        axes[0].set_ylabel("ECDF：P(X ≤ x)", fontsize=8)
+        fig.suptitle(f"ECDF · {label}；{source_note}；所有面板共享 x 轴，y 轴固定 0–1", fontsize=9)
+        fig.tight_layout()
+        fig.savefig(path, dpi=_DISTRIBUTION_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_raincloud(path: Path, frame: pd.DataFrame, features: pd.DataFrame, column: str, label: str) -> Path:
+    samples, source_note, days, fovs = _finite_distribution_samples(frame, features, column)
+    all_values = np.concatenate(
+        [sample for by_day in samples.values() for sample in by_day.values() if sample.size]
+    ) if any(sample.size for by_day in samples.values() for sample in by_day.values()) else np.array([])
+    low, high = _robust_metric_limits(all_values)
+    colours = _category_colour_map(days)
+    rng = np.random.default_rng(cfg.RANDOM_STATE)
+    ncols, nrows = _distribution_grid(len(fovs))
+    panel_height = max(3.0, 0.75 * len(days) + 1.2)
+    with _open_figure(figsize=(ncols * _DISTRIBUTION_PANEL_WIDTH, nrows * panel_height + 0.6)) as fig:
+        axes = np.atleast_1d(fig.subplots(nrows, ncols, squeeze=False, sharex=True)).ravel()
+        for ax, fov in zip(axes, fovs):
+            for row, day in enumerate(days, start=1):
+                sample = samples[fov][day]
+                if sample.size == 0:
+                    ax.text(0.5, row, "无有效数据", ha="center", va="center", fontsize=7, transform=ax.get_yaxis_transform())
+                    continue
+                if sample.size >= 2 and np.ptp(sample) > 0.0:
+                    violin = ax.violinplot(
+                        sample, positions=[row], vert=False, widths=0.65, showextrema=False
+                    )
+                    for body in violin["bodies"]:
+                        body.set_facecolor(colours[day])
+                        body.set_edgecolor("none")
+                        body.set_alpha(0.28)
+                ax.boxplot(
+                    sample, positions=[row], vert=False, widths=0.14, patch_artist=True,
+                    boxprops={"facecolor": colours[day], "alpha": 0.65},
+                    medianprops={"color": "#202020", "linewidth": 1.3},
+                    whiskerprops={"color": "#444444"}, capprops={"color": "#444444"},
+                    flierprops={"marker": ""}, manage_ticks=False,
+                )
+                shown = sample
+                if shown.size > _RAINPOINT_MAX:
+                    shown = np.sort(rng.choice(shown, size=_RAINPOINT_MAX, replace=False))
+                jitter = rng.uniform(-0.27, -0.12, size=shown.size)
+                ax.scatter(shown, row + jitter, s=5, color=colours[day], alpha=0.30, edgecolors="none")
+            ax.set_yticks(np.arange(1, len(days) + 1), days)
+            ax.set_xlim(low, high)
+            ax.set_ylabel(fov, fontsize=8)
+            ax.grid(axis="x", alpha=0.2, linewidth=0.35)
+        for ax in axes[len(fovs):]:
+            ax.set_visible(False)
+        axes[len(fovs) - 1].set_xlabel(label, fontsize=8)
+        fig.suptitle(
+            f"Raincloud · {label}；密度/箱线图使用全部有效样本，散点最多 {_RAINPOINT_MAX} 个/组；{source_note}",
+            fontsize=9,
+        )
+        fig.tight_layout()
+        fig.savefig(path, dpi=_DISTRIBUTION_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_cluster_proportion_consistency(path: Path, frame: pd.DataFrame) -> Path:
+    """各簇占比的孔位一致性：每个 FOV 一条细线，汇总中位数和 IQR。"""
+    days = sorted({str(day) for day in frame["day"]}, key=_day_sort_key)
+    fovs = sorted({str(fov) for fov in frame["fov"]})
+    cluster_ids = sorted(int(value) for value in np.unique(frame["cluster"]))
+    grouped = frame.groupby(["fov", "day", "cluster"], sort=False).size()
+    totals = frame.groupby(["fov", "day"], sort=False).size()
+    proportions = {
+        (str(fov), str(day), int(cluster)): float(grouped.get((fov, day, cluster), 0) / totals[(fov, day)])
+        for fov in fovs for day in days for cluster in cluster_ids
+        if (fov, day) in totals
+    }
+    colours = _cluster_colour_map(np.asarray(cluster_ids, dtype=np.int64))
+    ncols = min(3, len(cluster_ids))
+    nrows = math.ceil(len(cluster_ids) / ncols)
+    with _open_figure(figsize=(max(8.0, 4.0 * ncols), 3.5 * nrows)) as fig:
+        axes = np.atleast_1d(fig.subplots(nrows, ncols, squeeze=False)).ravel()
+        for axis, cluster in zip(axes, cluster_ids):
+            values_by_fov = {}
+            for fov in fovs:
+                values = np.array([proportions.get((fov, day, cluster), np.nan) for day in days])
+                values_by_fov[fov] = values
+                axis.plot(np.arange(len(days)), values, color="#808080", alpha=0.45, linewidth=0.9)
+                axis.scatter(np.arange(len(days)), values, s=12, color="#808080", alpha=0.55)
+            matrix = np.vstack(list(values_by_fov.values()))
+            median = np.nanmedian(matrix, axis=0)
+            q1 = np.nanpercentile(matrix, 25, axis=0)
+            q3 = np.nanpercentile(matrix, 75, axis=0)
+            x = np.arange(len(days))
+            axis.fill_between(x, q1, q3, color=colours[cluster], alpha=0.20)
+            axis.plot(x, median, color=colours[cluster], linewidth=2.2, marker="o")
+            axis.set_xticks(x, days)
+            axis.set_ylim(0.0, 1.0)
+            axis.set_ylabel("簇占比")
+            axis.set_title(f"簇 {cluster}")
+            axis.grid(alpha=0.2)
+        for axis in axes[len(cluster_ids):]:
+            axis.axis("off")
+        fig.suptitle("F29 · 各孔位簇占比一致性（灰线=FOV，粗线=FOV 中位数，阴影=IQR）", fontsize=10)
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_k_selection_diagnostics(path: Path, metrics: dict) -> Path:
+    """只读 K 扫描指标；不重新运行 k-means。"""
+    chosen = int(metrics.get("k", metrics.get("chosen_k", 0)))
+    panels = (
+        ("inertia", "Inertia（越低越好）"),
+        ("silhouette", "Silhouette（越高越好）"),
+        ("scaled_inertia", "Scaled inertia / elbow"),
+    )
+    with _open_figure(figsize=(12.0, 3.8)) as fig:
+        axes = np.atleast_1d(fig.subplots(1, 3, squeeze=False)).ravel()
+        for ax, (key, title) in zip(axes, panels):
+            payload = metrics.get(key, {})
+            pairs = []
+            for k, value in payload.items():
+                try:
+                    numeric = float(value)
+                    k_value = int(k)
+                except (TypeError, ValueError):
+                    continue
+                if np.isfinite(numeric):
+                    pairs.append((k_value, numeric))
+            pairs.sort()
+            if not pairs:
+                ax.text(0.5, 0.5, f"{key}\n缺失", ha="center", va="center", transform=ax.transAxes)
+                continue
+            x = np.asarray([pair[0] for pair in pairs])
+            y = np.asarray([pair[1] for pair in pairs])
+            ax.plot(x, y, marker="o", color="#4c78a8")
+            if chosen in set(x.tolist()):
+                ax.axvline(chosen, color="#b22222", linestyle="--", linewidth=1.1, label=f"选中 K={chosen}")
+                ax.legend(fontsize=7)
+            ax.set_xticks(x)
+            ax.set_xlabel("K")
+            ax.set_title(title, fontsize=9)
+            ax.grid(alpha=0.2)
+        fig.suptitle(f"F30 · K 选择诊断（读取 kmeans_metrics.json，不重跑聚类；最终 K={chosen}）", fontsize=10)
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _qc_overview_matrix(
+    frame: pd.DataFrame,
+    spatial: pd.DataFrame,
+    all_features: pd.DataFrame,
+    tracks: pd.DataFrame,
+    match_qc: dict,
+) -> tuple[np.ndarray, list[str], list[str]]:
+    days = sorted({str(day) for day in frame["day"]}, key=_day_sort_key)
+    fovs = sorted({str(fov) for fov in frame["fov"]})
+    rows = [f"{day}/{fov}" for fov in fovs for day in days]
+    columns = ("实例数", "小实例%", "边界%", "空间缺失%", "特征缺失%", "one-to-one%", "merge%", "split%", "未匹配%", "长track%")
+    matrix = np.full((len(rows), len(columns)), np.nan, dtype=np.float64)
+    frame_key = frame[["day", "fov"]].astype(str)
+    spatial_key = spatial[["day", "fov"]].astype(str)
+    feature_only = all_features.drop(columns=["instance_uid"], errors="ignore")
+    frame_to_day = {int(value): str(key) for key, value in match_qc.get("config", {}).get("frame_axis", {}).items()}
+    track_sizes = tracks.groupby(["fov", "track_id"], sort=False).size().rename("track_length")
+    tracks_with_size = tracks.merge(track_sizes, left_on=["fov", "track_id"], right_index=True)
+    for row_index, (fov, day) in enumerate((fov, day) for fov in fovs for day in days):
+        mask = np.asarray((frame_key["day"] == day) & (frame_key["fov"] == fov), dtype=bool)
+        n = int(mask.sum())
+        matrix[row_index, 0] = n
+        spatial_mask = np.asarray(
+            (spatial_key["day"] == day) & (spatial_key["fov"] == fov), dtype=bool
+        )
+        if n:
+            if "is_small" in spatial.columns:
+                matrix[row_index, 1] = 100.0 * float(pd.to_numeric(spatial.loc[spatial_mask, "is_small"], errors="coerce").mean())
+            if "touches_border" in spatial.columns:
+                matrix[row_index, 2] = 100.0 * float(pd.to_numeric(spatial.loc[spatial_mask, "touches_border"], errors="coerce").mean())
+            coordinates = spatial.loc[spatial_mask, ["centroid_row", "centroid_col"]].to_numpy(dtype=np.float64)
+            matrix[row_index, 3] = 100.0 * float((~np.isfinite(coordinates).all(axis=1)).mean())
+            matrix[row_index, 4] = 100.0 * float(
+                pd.to_numeric(feature_only.loc[mask].stack(), errors="coerce").isna().sum()
+                / max(feature_only.loc[mask].size, 1)
+            )
+            subset_tracks = tracks_with_size[
+                (tracks_with_size["fov"].astype(str) == fov)
+                & (tracks_with_size["day"].astype(str) == day)
+            ]
+            if len(subset_tracks):
+                matrix[row_index, 9] = 100.0 * float((subset_tracks["track_length"] >= 2).mean())
+        fov_pairs = match_qc.get("fovs", {}).get(fov, {}).get("pairs", {})
+        pair_values = []
+        for pair, payload in fov_pairs.items():
+            try:
+                cur_frame = int(str(pair).split("->")[1])
+            except (IndexError, ValueError):
+                continue
+            if frame_to_day.get(cur_frame) == day:
+                pair_values.append(payload)
+        if pair_values:
+            denominator = sum(int(payload.get("n_cur", 0)) for payload in pair_values)
+            if denominator:
+                match_denominator = sum(int(payload.get("n_match_rows", 0)) for payload in pair_values)
+                for column, key in ((5, "n_one_to_one"), (6, "n_merge"), (7, "n_split")):
+                    if match_denominator == 0:
+                        continue
+                    matrix[row_index, column] = 100.0 * sum(
+                        int(payload.get(key, 0)) for payload in pair_values
+                    ) / match_denominator
+                matrix[row_index, 8] = 100.0 * sum(
+                    int(payload.get("n_cur_unmatched", 0)) for payload in pair_values
+                ) / denominator
+    return matrix, rows, list(columns)
+
+
+def _plot_qc_overview(
+    path: Path,
+    frame: pd.DataFrame,
+    spatial: pd.DataFrame,
+    all_features: pd.DataFrame,
+    tracks: pd.DataFrame,
+    match_qc: dict,
+) -> Path:
+    matrix, rows, columns = _qc_overview_matrix(frame, spatial, all_features, tracks, match_qc)
+    display = np.ma.masked_invalid(matrix.copy())
+    display[:, 0] = np.ma.masked_invalid(
+        matrix[:, 0] / np.nanmax(matrix[:, 0]) if np.nanmax(matrix[:, 0]) > 0 else matrix[:, 0]
+    )
+    with _open_figure(figsize=(max(11.0, 1.2 * len(columns)), max(5.0, 0.65 * len(rows) + 2.0))) as fig:
+        ax = fig.subplots(1, 1)
+        image = ax.imshow(display, cmap="RdYlGn_r", vmin=0.0, vmax=100.0, aspect="auto")
+        ax.set_xticks(np.arange(len(columns)), columns, rotation=45, ha="right", fontsize=8)
+        ax.set_yticks(np.arange(len(rows)), rows, fontsize=8)
+        for row in range(matrix.shape[0]):
+            for column in range(matrix.shape[1]):
+                value = matrix[row, column]
+                ax.text(
+                    column, row,
+                    "—" if not np.isfinite(value) else (
+                        f"{int(value)}" if column == 0 else f"{value:.1f}"
+                    ),
+                    ha="center", va="center", fontsize=7, color="black",
+                )
+        fig.colorbar(image, ax=ax, label="比例列为 %；实例数列按本图最大值缩放到 0–100")
+        ax.set_title("F31 · Stage1–6 QC 总览（比例值越高颜色越红；实例数显示原始值）")
+        fig.savefig(path, dpi=_DPI, bbox_inches="tight")
+    return path
+
+
+def _plot_f12(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    """F12：行是孔位/视野、列是 day 的 `log(area)` 直方图。"""
+    return _plot_metric_histograms(path, frame, features, _LOG_AREA_FEATURE, "F12 · log(area) 分布")
+
+
+def _plot_f13(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    """F13：行是孔位/视野、列是 day 的 `eccentricity` 直方图。"""
+    return _plot_metric_histograms(path, frame, features, "eccentricity", "F13 · eccentricity 分布")
+
+
+def _plot_f14(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    """F14：行是孔位/视野、列是 day 的 `intensity` 直方图。"""
+    return _plot_metric_histograms(path, frame, features, "intensity", "F14 · intensity 分布")
+
+
+def _plot_f15(
+    path: Path, frame: pd.DataFrame, features: pd.DataFrame, view_coords: np.ndarray | None = None
+) -> Path:
+    coords = frame[["umap_1", "umap_2"]].to_numpy(dtype=np.float64)
+    return _plot_umap_metric(path, coords, features, _LOG_AREA_FEATURE, "log(area)", "viridis", view_coords)
+
+
+def _plot_f16(
+    path: Path, frame: pd.DataFrame, features: pd.DataFrame, view_coords: np.ndarray | None = None
+) -> Path:
+    coords = frame[["umap_1", "umap_2"]].to_numpy(dtype=np.float64)
+    return _plot_umap_metric(
+        path, coords, features, _ECCENTRICITY_FEATURE, "eccentricity", "magma", view_coords
+    )
+
+
+def _plot_f17(
+    path: Path, frame: pd.DataFrame, features: pd.DataFrame, view_coords: np.ndarray | None = None
+) -> Path:
+    coords = frame[["umap_1", "umap_2"]].to_numpy(dtype=np.float64)
+    return _plot_umap_metric(
+        path, coords, features, _INTENSITY_FEATURE, "intensity", "cividis", view_coords
+    )
+
+
+def _plot_f18(path: Path, frame: pd.DataFrame, spatial: pd.DataFrame) -> Path:
+    return _plot_spatial_metric(
+        path, frame, spatial, frame["cluster"].to_numpy(dtype=np.int64),
+        "F18 · 空间回投：表型簇", discrete=True,
+    )
+
+
+def _plot_f19(path: Path, frame: pd.DataFrame, spatial: pd.DataFrame, features: pd.DataFrame) -> Path:
+    values, _source_note = _metric_values(features, _LOG_AREA_FEATURE)
+    return _plot_spatial_metric(
+        path, frame, spatial, values, "F19 · 空间回投：log(area)", discrete=False,
+    )
+
+
+def _plot_f20(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_day0_relative_change(path, frame, features)
+
+
+def _plot_f21(path: Path, frame: pd.DataFrame) -> Path:
+    return _plot_umap_centroid_trajectories(path, frame)
+
+
+def _plot_f22(path: Path, frame: pd.DataFrame, all_features: pd.DataFrame) -> Path:
+    return _plot_cluster_feature_heatmap(path, frame, all_features)
+
+
+def _plot_f23(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_ecdf(path, frame, features, _LOG_AREA_FEATURE, "log(area)")
+
+
+def _plot_f24(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_ecdf(path, frame, features, _ECCENTRICITY_FEATURE, "eccentricity")
+
+
+def _plot_f25(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_ecdf(path, frame, features, _INTENSITY_FEATURE, "intensity")
+
+
+def _plot_f26(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_raincloud(path, frame, features, _LOG_AREA_FEATURE, "log(area)")
+
+
+def _plot_f27(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_raincloud(path, frame, features, _ECCENTRICITY_FEATURE, "eccentricity")
+
+
+def _plot_f28(path: Path, frame: pd.DataFrame, features: pd.DataFrame) -> Path:
+    return _plot_raincloud(path, frame, features, _INTENSITY_FEATURE, "intensity")
+
+
+def _plot_f29(path: Path, frame: pd.DataFrame) -> Path:
+    return _plot_cluster_proportion_consistency(path, frame)
+
+
+def _plot_f30(path: Path, metrics: dict) -> Path:
+    return _plot_k_selection_diagnostics(path, metrics)
+
+
+def _plot_f31(inputs: _StaticInputs, path: Path) -> Path:
+    return _plot_qc_overview(
+        path, inputs.frame, inputs.spatial, inputs.all_features, inputs.tracks, inputs.match_qc
+    )
 
 
 # ================================================================ 图说明（figures/README.md）
 #
 # Stage 7 的产物落进 `output/figures/`，但"这张图在说什么、能不能读出某个结论"只写在代码的 docstring
-# 和图注里，打开目录的人看不到。这里把 13 张图的说明收成一张表，渲染完图顺手写一份 `README.md`
+# 和图注里，打开目录的人看不到。这里把主图说明收成一张表，渲染完图顺手写一份 `README.md`
 # 到图目录：**图与说明同源**，不会出现"图改了、说明忘了改"。每条说明固定三段：
 # 这张图是什么（what）/ 怎么读、不能读出什么（reading）/ 吃哪些上游产物（inputs）。
 
 _README_NAME: str = "README.md"
 # 图说明的两个分组（静态图吃 Stage1/4/5，时间图吃 Stage6/6b）
-_README_GROUP_STATIC: str = "静态图（F1–F6b）"
+_README_GROUP_STATIC: str = "静态图（F1–F6b、F12–F31）"
 _README_GROUP_TEMPORAL: str = "时间图（F7–F11）"
 
 
 @dataclass(frozen=True)
 class _FigureDoc:
-    """一张图的说明：文件名 + 分组 + 一句话标题 + 是什么 / 怎么读 / 依赖哪些上游产物。"""
+    """一张图的说明：文件名 + 分组 + 一句话标题 + 是什么 / 怎么读 / 依赖哪些上游产物。
+
+    `conditional`（可选）：这张图**条件生成**的原因（如"仅当实例数 > 2000"）。目录里没有它时
+    README 标"未生成（条件未满足）"而不是"缺失"——前者是预期状态，后者才需要重跑阶段去补。
+    """
 
     name: str
     group: str
@@ -1557,16 +2674,19 @@ class _FigureDoc:
     what: str
     reading: str
     inputs: str
+    conditional: str | None = None
 
 
-_FIGURE_DOCS: tuple[_FigureDoc, ...] = (
+# 主清单图的说明；显示层变体（条件生成）由后面的两个工厂函数追加成最终的 _FIGURE_DOCS。
+_CORE_FIGURE_DOCS: tuple[_FigureDoc, ...] = (
     _FigureDoc(
         name=_FIG_F1,
         group=_README_GROUP_STATIC,
         title="表型景观 + 每簇代表形态（论文 Fig. 3b）",
         what=(
-            "全实例的联合 UMAP 景观按表型簇着色（簇号 1..K，配色 blue→red 与"
-            "“平均偏心率递增”同序）；右侧每簇 4 张代表图，左列原始尺寸、右列标准化 64×64。"
+            "全实例的联合 UMAP 景观按表型簇着色（簇号 1..K，配色 blue→red 与簇号排序方向同序；"
+            "排序键默认是平均偏心率，可被 --cluster-order 换成任意特征列）；右侧每簇 4 张代表图，"
+            "左列原始尺寸、右列标准化 64×64。"
         ),
         reading=(
             "景观坐标是 1:1（x/y 每单位等长、两个方向共用同一跨度），所以簇之间的远近可以直接比较；"
@@ -1627,8 +2747,8 @@ _FIGURE_DOCS: tuple[_FigureDoc, ...] = (
         what="每簇 area / eccentricity / intensity 的均值 ± SEM，第四个面板显式标注 motion 置空。",
         reading=(
             "SEM 是**同一簇内实例之间**的离散度，不是重复实验的误差棒，别当置信区间读。"
-            "area 在 Stage3 的 `remove_high_variance_features` 里已被剔除出景观特征，"
-            "所以“面积不驱动 UMAP”是那一步过滤的结果，不是数据里没有面积差异；这里画的是原生尺度的面积。"
+            "area 在 Stage3 的 `remove_high_variance_features` 里常被剔除出景观特征，"
+            "所以“面积不驱动 UMAP”多半是那一步过滤的结果，不是数据里没有面积差异；这里画的是原生尺度的面积。"
         ),
         inputs="Stage5 的 `analysis/per_instance_features.csv` + `cluster_labels.csv`",
     ),
@@ -1642,6 +2762,169 @@ _FIGURE_DOCS: tuple[_FigureDoc, ...] = (
             "此时所有以簇为单位的结论都要带上“簇 ≈ 天数/大小”的限定。"
         ),
         inputs="Stage5 的 `analysis/cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F12,
+        group=_README_GROUP_STATIC,
+        title="log(area) 分布（新增诊断图）",
+        what="`log(area)` 直方图矩阵：行是孔位/视野，列按 day0/day3/day7 等采样天数排列。",
+        reading=(
+            "面板共享同一组 bin 与坐标范围，可直接比较不同 day/fov 的分布形状。"
+            "若 `per_instance_features.csv` 里没有 `log_area`，绘图层会由 `area` 临时推导（仅兼容旧产物）。"
+        ),
+        inputs="Stage5 的 `analysis/per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F13,
+        group=_README_GROUP_STATIC,
+        title="eccentricity 分布（新增诊断图）",
+        what="`eccentricity` 直方图矩阵：行是孔位/视野，列按 day0/day3/day7 等采样天数排列。",
+        reading="面板共享范围，适合比较不同采样条件下形状偏心率分布是否整体迁移或变宽。",
+        inputs="Stage5 的 `analysis/per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F14,
+        group=_README_GROUP_STATIC,
+        title="intensity 分布（新增诊断图）",
+        what="`intensity` 直方图矩阵：行是孔位/视野，列按 day0/day3/day7 等采样天数排列。",
+        reading="用于观察亮度分布在不同 day/fov 的偏移与离散程度，避免只看均值造成误读。",
+        inputs="Stage5 的 `analysis/per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F15,
+        group=_README_GROUP_STATIC,
+        title="UMAP 按 log(area) 连续着色",
+        what="同一 UMAP 坐标按每实例 log(area) 连续着色，色标稳健裁剪至 1%–99% 分位数。",
+        reading="若颜色沿景观平滑变化，说明尺寸轴参与表型景观组织；仍不能由 UMAP 距离推断物理距离。",
+        inputs="Stage5 的 `analysis/umap_2d.csv` + `per_instance_features.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F16,
+        group=_README_GROUP_STATIC,
+        title="UMAP 按 eccentricity 连续着色",
+        what="同一 UMAP 坐标按每实例 eccentricity 连续着色。",
+        reading="用于判断偏心率是否形成连续梯度，而不只是不同离散簇之间的跳变。",
+        inputs="Stage5 的 `analysis/umap_2d.csv` + `per_instance_features.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F17,
+        group=_README_GROUP_STATIC,
+        title="UMAP 按 intensity 连续着色",
+        what="同一 UMAP 坐标按每实例 intensity 连续着色。",
+        reading="用于观察亮度轴与表型景观的关系；成像条件差异仍可能形成视觉梯度。",
+        inputs="Stage5 的 `analysis/umap_2d.csv` + `per_instance_features.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F18,
+        group=_README_GROUP_STATIC,
+        title="空间回投：表型簇",
+        what="将每个实例质心按 day × 孔位回投到原图坐标系，并用表型簇离散着色。",
+        reading="回答不同表型是否具有空间聚集；这里只画质心，不表示完整细胞边界。",
+        inputs="Stage1 的 `instances/all_instances.csv` + Stage5 的 `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F19,
+        group=_README_GROUP_STATIC,
+        title="空间回投：log(area)",
+        what="将每个实例质心按 day × 孔位回投，并按 log(area) 连续着色。",
+        reading="用于检查尺寸分布是否存在边缘、中心或局部空间模式。",
+        inputs="Stage1 的 `instances/all_instances.csv` + Stage5 的 `per_instance_features.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F20,
+        group=_README_GROUP_STATIC,
+        title="相对 day0 的指标变化",
+        what="每个孔位分别以自身 day0 为基线，比较后续 day 的 log_area/eccentricity 中位数差与 intensity 百分比变化。",
+        reading="正值表示增加、负值表示降低；各孔位基线独立，不能由跨孔位基线代替缺失的 day0。",
+        inputs="Stage5 的 `cluster_labels.csv` + `per_instance_features.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F21,
+        group=_README_GROUP_STATIC,
+        title="各孔位 UMAP 质心轨迹",
+        what="每个孔位/采样日计算 UMAP 质心并按真实 day 连接，点大小表示实例数。",
+        reading="用于比较各孔位整体表型中心的运动方向；离散采样点之间不是连续运动轨迹。",
+        inputs="Stage5 的 `analysis/umap_2d.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F22,
+        group=_README_GROUP_STATIC,
+        title="表型簇 × 原始可解释特征",
+        what="每簇可解释原始特征的均值热图；颜色按列标准化，单元格数字保留原始量纲。",
+        reading="用于解释簇的形态与亮度含义；列颜色只能在同一特征内比较，不能跨列比较大小。",
+        inputs="Stage2 的 `features/all_features.csv` + Stage5 的 `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F23,
+        group=_README_GROUP_STATIC,
+        title="log(area) ECDF",
+        what="每个孔位一面板，以不同 day 曲线展示 log(area) 的经验累积分布。",
+        reading="曲线向右表示整体值较高；0.5 高度对应中位数，曲线间距不是统计显著性。",
+        inputs="Stage5 的 `per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F24,
+        group=_README_GROUP_STATIC,
+        title="eccentricity ECDF",
+        what="每个孔位一面板，以不同 day 曲线展示 eccentricity 的经验累积分布。",
+        reading="用于无 bin 依赖地比较形状分布及中位数位置。",
+        inputs="Stage5 的 `per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F25,
+        group=_README_GROUP_STATIC,
+        title="intensity ECDF",
+        what="每个孔位一面板，以不同 day 曲线展示 intensity 的经验累积分布。",
+        reading="用于比较亮度分布整体偏移；成像批次与生物学变化需要结合 F2 判断。",
+        inputs="Stage5 的 `per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F26,
+        group=_README_GROUP_STATIC,
+        title="log(area) Raincloud",
+        what="每个孔位分面，同时显示 log(area) 半小提琴、箱线图、中位数和有限散点抽样。",
+        reading="分别观察分布形状、四分位数和个体离散度；散点只服务显示，不改变统计量。",
+        inputs="Stage5 的 `per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F27,
+        group=_README_GROUP_STATIC,
+        title="eccentricity Raincloud",
+        what="每个孔位分面，同时显示 eccentricity 半小提琴、箱线图、中位数和散点抽样。",
+        reading="用于同时比较形状中心、离散度、拖尾和潜在多峰。",
+        inputs="Stage5 的 `per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F28,
+        group=_README_GROUP_STATIC,
+        title="intensity Raincloud",
+        what="每个孔位分面，同时显示 intensity 半小提琴、箱线图、中位数和散点抽样。",
+        reading="用于同时比较亮度中心与异质性；散点数量受显示上限控制。",
+        inputs="Stage5 的 `per_instance_features.csv` + `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F29,
+        group=_README_GROUP_STATIC,
+        title="各孔位簇占比一致性",
+        what="每簇一面板，细灰线表示各 FOV 占比，粗线为 FOV 中位数，阴影为 IQR。",
+        reading="检查变化是否跨孔位一致，并识别离群 FOV；占比不是增殖率。",
+        inputs="Stage5 的 `cluster_labels.csv`",
+    ),
+    _FigureDoc(
+        name=_FIG_F30,
+        group=_README_GROUP_STATIC,
+        title="K 选择诊断",
+        what="读取 Stage5 的 K vs inertia、silhouette、scaled inertia，并标注选中 K。",
+        reading="综合查看 elbow 与分离度；最终 K 是启发式选择，不是唯一统计真值。",
+        inputs="Stage5 的 `analysis/kmeans_metrics.json`",
+    ),
+    _FigureDoc(
+        name=_FIG_F31,
+        group=_README_GROUP_STATIC,
+        title="Stage1–6 QC 总览",
+        what="按 day × FOV 汇总实例数、小实例、边界、缺失、匹配事件和长 track 比例。",
+        reading="用于定位需要回查的输入和匹配步骤；阈值颜色仅作视觉提示，不自动判定生物学无效。",
+        inputs="Stage1/2 明细 + Stage5 标签 + Stage6 `tracks.csv` / `match_qc.json`",
     ),
     _FigureDoc(
         name=_FIG_F7,
@@ -1712,10 +2995,263 @@ _FIGURE_DOCS: tuple[_FigureDoc, ...] = (
 )
 
 
+def _nosmall_figure_docs() -> tuple[_FigureDoc, ...]:
+    """剔除小实例版（F1/F2 变体）的说明条目：显示层过滤，嵌入与统计不变。"""
+
+    condition = (
+        f"仅当 Stage1 的实例汇总表提供 is_small 列、并非全部实例都是 is_small < {cfg.SMALL_AREA_FLAG_PX} px²、"
+        "且未开启 --exclude-small（开启时主图本身即过滤版，变体不重复生成）时生成"
+    )
+    return (
+        _FigureDoc(
+            name=_FIG_F1_NOSMALL,
+            group=_README_GROUP_STATIC,
+            title="F1 的剔除小实例版（显示层过滤）",
+            what=(
+                "F1 的变体：散点只画 `is_small=False` 的实例，代表图、簇号与坐标轴范围与 F1 完全一致；"
+                "总标题写明剔除了多少个。"
+            ),
+            reading=(
+                "回答“去掉小实例后主形态结构是否更清晰”。**嵌入与簇划分仍含全部实例**（小实例照常参与 "
+                "Stage3/5，删了会改写“实例数随时间增长”的叙述），这里只在画图时剔除——"
+                "所以景观形状与 F1 完全相同，只是少了那些点。"
+            ),
+            inputs="同 F1，另需 Stage1 的 `all_instances.csv` 提供 is_small 列",
+            conditional=condition,
+        ),
+        _FigureDoc(
+            name=_FIG_F2_NOSMALL,
+            group=_README_GROUP_STATIC,
+            title="F2 的剔除小实例版（显示层过滤）",
+            what="F2 的变体：同一景观按 day / fov 着色，散点只画 `is_small=False` 的实例。",
+            reading="与 F2 同一套读法（颜色成片 = 景观被该因素主导），只是少了小实例的干扰；口径说明同上。",
+            inputs="同 F2，另需 Stage1 的 `all_instances.csv` 提供 is_small 列",
+            conditional=condition,
+        ),
+    )
+
+
+def _metric_order_figure_docs() -> tuple[_FigureDoc, ...]:
+    """F1 的三个标准指标编号视图；当前 `cluster_order` 已用同一指标时不重复。"""
+    entries: list[_FigureDoc] = []
+    for name, metric, display in (
+        (_FIG_F1_ECCENTRICITY, "eccentricity", "eccentricity"),
+        (_FIG_F1_LOG_AREA, "log_area", "log(area)"),
+        (_FIG_F1_INTENSITY, "intensity", "intensity"),
+    ):
+        entries.append(
+            _FigureDoc(
+                name=name,
+                group=_README_GROUP_STATIC,
+                title=f"F1 按 {display} 重新编号",
+                what=f"与 F1 使用同一 UMAP 坐标和簇成员，只按每簇 {display} 均值升序重编号。",
+                reading=(
+                    "用于观察同一表型景观沿该指标形成的颜色梯度；这不是重新计算 k-means，"
+                    "也不改变 F4–F11 的统计标签与成员关系。"
+                ),
+                inputs="同 F1 + Stage5 的 `analysis/per_instance_features.csv`",
+                conditional=f"仅当本次 cluster_order 不属于 {display} 指标时生成，避免与 F1 主图重复",
+            )
+        )
+    return tuple(entries)
+
+
+# 主清单在前，显示层变体（条件生成）在后；README 按分组过滤时顺序保持稳定。
+_FIGURE_DOCS: tuple[_FigureDoc, ...] = _CORE_FIGURE_DOCS + _nosmall_figure_docs() + _metric_order_figure_docs()
+
+_FIGURE_GUIDES: dict[str, str] = {
+    _FIG_F1: (
+        "UMAP 1/UMAP 2 是无物理单位的二维嵌入，颜色是 1..K 簇号，图例 n 是簇实例数。"
+        "代表图是簇内到 UMAP 质心距离最近的 4 个实例。读相对位置、密度与代表形态，"
+        "不要把 UMAP 距离解释为原图距离，簇号也不是生物学等级。"
+    ),
+    _FIG_F2: (
+        "左图按 day、右图按 FOV 着色，坐标和嵌入完全相同。颜色成片提示时间或孔位可能主导景观；"
+        "颜色混合只表示未看到明显成片，不能证明没有批次效应。"
+    ),
+    _FIG_F3: (
+        "每簇在同一网格上估计二维密度，每层在簇内归一化，并共享高斯核与色标。"
+        "亮区表示该簇实例集中；可比较密度形状，不能由亮度反推原始实例数。"
+    ),
+    _FIG_F4: (
+        "展示 shape/appearance/motion 的特征类型 contribution score，以及 global/regional/distribution "
+        "的 scope score。值越大表示该类别贡献越多；motion 为空。它是描述性贡献量，不是效应量或 p 值。"
+    ),
+    _FIG_F5: (
+        "左侧是特征相关矩阵与模块色条，右侧是每簇模块平均表达。一个模块表示相关特征组合，"
+        "不等于一条生物学通路；颜色比较只在同一热图尺度内有效。"
+    ),
+    _FIG_F6: (
+        "显示簇内 area（px²）、eccentricity（0~1）和 intensity（原始强度）的均值，误差棒为 SEM=SD/√n。"
+        "SEM 描述实例离散度，不是生物学重复置信区间；motion 未计算。"
+    ),
+    _FIG_F6B: (
+        "每个簇内各 day 的实例占比，单簇各 day 之和为 1。某 day 接近 1 表示该簇可能主要编码时间状态，"
+        "但不校正孔位实例数，也不直接证明生物学时间效应。"
+    ),
+    _FIG_F12: (
+        "每个 day×FOV 的 log(area) 概率密度；log_area 优先取 Stage5 列，旧产物仅在 area>0 时由 ln(area) 推导。"
+        "共有 48 个共享 bin，柱宽为 bin 间隔的 50%；density=bin计数/(有效样本数×bin宽度)，各面板面积约为 1。"
+        "比较分布位置、宽度、拖尾和多峰，纵轴不是实例数。"
+    ),
+    _FIG_F13: (
+        "每个 day×FOV 的 eccentricity 概率密度，范围固定 0~1；0 趋近圆形，越接近 1 越扁长。"
+        "所有面板共享 48 bin 和纵轴。看整体迁移或变宽，不把均值变化当成每个实例都一致变化。"
+    ),
+    _FIG_F14: (
+        "每个 day×FOV 的 mean intensity 概率密度，使用原始强度量纲；纵轴是概率密度而非计数。"
+        "分布偏移可能来自明暗变化或成像批次，不能仅凭本图区分生物学与曝光/背景效应。"
+    ),
+    _FIG_F15: (
+        "UMAP 点色为 log(area)=ln(area)，色标取全局 1%/99% 分位数，灰点为非有限值。"
+        "颜色梯度指示面积与景观位置的关联；超出色标上下限的值会饱和，且 UMAP 距离没有物理单位。"
+    ),
+    _FIG_F16: (
+        "UMAP 点色为 eccentricity，色标取全局 1%/99% 分位数。连续梯度说明形状偏心率与嵌入方向有关，"
+        "但 UMAP 是非线性嵌入，不能据此作线性或因果解释。"
+    ),
+    _FIG_F17: (
+        "UMAP 点色为原始 mean intensity，色标取全局 1%/99% 分位数。"
+        "亮暗梯度可解释簇外观，但跨孔位成像参数差异也可能产生梯度，应结合 F2 判断。"
+    ),
+    _FIG_F18: (
+        "x=centroid_col、y=centroid_row，点色为表型簇；坐标单位为像素，y 轴向下，与原图矩阵一致。"
+        "用于检查边缘、中心或局部空间聚集；每点仅表示质心，不表示完整轮廓或重叠面积。"
+    ),
+    _FIG_F19: (
+        "空间点位来自 Stage1 质心，点色为 log(area)，所有 day×FOV 面板共享颜色范围。"
+        "用于寻找尺寸空间梯度或局部异常；点大小不代表实例面积，空间模式也可能来自分割或边缘伪影。"
+    ),
+    _FIG_F20: (
+        "每个 FOV 只和自身 day0 比较：log_area/eccentricity 使用 median(day)-median(day0)；"
+        "intensity 使用 100×[median(day)-median(day0)]/abs(median(day0))。"
+        "0 表示与基线相同；缺 day0 显示“基线缺失”，day0 强度为 0 时不计算百分比。"
+    ),
+    _FIG_F21: (
+        "每个 FOV/day 的 UMAP 质心是该组 UMAP 1/2 的算术均值，点面积与实例数线性相关，"
+        "同一 FOV 只连接按真实 day 数字排序的相邻有效采样点。线表示组质心方向，不代表单实例位移或速度。"
+    ),
+    _FIG_F22: (
+        "每簇对 area、log_area、moment_eccentricity、solidity、extent、perimeter、major_minor_axis_ratio、"
+        "mean_intensity、stddev_intensity 取有效值均值。颜色是每列簇均值 z-score，单元格数字仍是原始量纲；"
+        "只在同一列比较颜色，均值也可能掩盖双峰或重尾。"
+    ),
+    _FIG_F23: (
+        "ECDF 定义为 F(x)=P(X≤x)=已排序样本中不大于 x 的比例。"
+        "每个 FOV 面板叠加各 day，y 轴固定 0–1；不依赖 histogram bin。"
+    ),
+    _FIG_F24: (
+        "eccentricity ECDF 定义为 F(x)=P(eccentricity≤x)。0.5 高度对应中位数，曲线向右表示整体更偏长。"
+    ),
+    _FIG_F25: (
+        "intensity ECDF 定义为 F(x)=P(intensity≤x)。曲线向右表示原始强度整体更高，"
+        "跨孔位比较仍需考虑曝光与背景。"
+    ),
+    _FIG_F26: (
+        f"Raincloud 的 log(area) 小提琴与箱线使用全部有效样本；散点每组最多 {_RAINPOINT_MAX} 个，"
+        "由固定随机种子确定。散点抽样只影响显示，不参与中位数或四分位数。"
+    ),
+    _FIG_F27: (
+        f"Raincloud 的 eccentricity 小提琴与箱线使用全部有效样本；散点每组最多 {_RAINPOINT_MAX} 个。"
+        "箱体中心线是中位数，箱体为 IQR，离群点由原始样本分布体现。"
+    ),
+    _FIG_F28: (
+        f"Raincloud 的 intensity 小提琴与箱线使用全部有效样本；散点每组最多 {_RAINPOINT_MAX} 个。"
+        "不要把散点密度直接读成样本数，密度统计使用全部数据。"
+    ),
+    _FIG_F29: (
+        "每个 day/FOV/簇占比 p=n(cluster)/n(day,FOV)。细线是各 FOV，粗线是跨 FOV 中位数，"
+        "阴影是 25%–75% 分位区间；缺采样点不跨缺口连线。"
+    ),
+    _FIG_F30: (
+        "直接读取 kmeans_metrics.json 的 inertia、silhouette、scaled_inertia。K 按数值排序，"
+        "虚线是实际选中 K；本图不重跑 K-means。"
+    ),
+    _FIG_F31: (
+        "行是 day/FOV；比例列为小实例、边界、坐标/特征缺失、匹配事件、未匹配和长 track 的百分比。"
+        "one-to-one/merge/split 分母为匹配行数，未匹配分母为当前帧实例数；实例数显示原值并仅在配色时缩放。"
+        "无分母显示“—”，不伪造 0%。"
+    ),
+    _FIG_F7: (
+        "显示各 FOV/采样点的簇占比，单点各簇之和为 1；合并面板按实例数加权。"
+        "占比变化是组成变化，不等于增殖率，因为不同采样点的实例未必是同一批对象。"
+    ),
+    _FIG_F8: (
+        "左图边概率是观察到的跨簇转移计数去掉自转移后行归一；右图包含自转移且每行和为 1。"
+        "两边分母不同；纯先验格有斜纹。merge/split/未匹配多时，转移不能直接当成稳定生物学转换。"
+    ),
+    _FIG_F9: (
+        "彩色线是长度≥2 的 track 在 UMAP 中的节点路径，粗黑线是组级表型轨迹。"
+        "线长只是 UMAP 坐标变化，不是像素位移、速度或生物学距离。"
+    ),
+    _FIG_F10A: (
+        "每个 FOV 的 UMAP 时间序列经 DTW 转换为指数亲和，热图显示矩阵，树显示层次聚类。"
+        "亲和高表示轨迹相近，但 FOV 很少时树不稳定，不是显著性检验。"
+    ),
+    _FIG_F10B: (
+        "每个簇在各采样点的 UMAP 质心形成时间序列，经 DTW 得到簇级亲和矩阵和树。"
+        "树上近邻表示时间行为相近，不表示它们在静态 UMAP 中相邻。"
+    ),
+    _FIG_F11: (
+        "显示每个 FOV、相邻帧对的 one_to_one、merge、split 和两侧未匹配数。"
+        "这是匹配质量 QC，不是生物学事件率；事件过多意味着后续转移和轨迹解释要打折扣。"
+    ),
+    _FIG_F1_NOSMALL: (
+        "与 F1 相同，只在显示散点中排除 is_small=True；簇成员、UMAP 与统计保持不变。"
+        "若景观明显变化，说明小实例影响视觉密度；不能用此图代替删除小实例后的重统计。"
+    ),
+    _FIG_F2_NOSMALL: (
+        "与 F2 相同，只移除 is_small=True 散点；day/FOV 配色与坐标范围仍按全量数据固定。"
+        "用于判断小实例是否造成 day/FOV 成片假象，统计仍包含全部实例。"
+    ),
+    _FIG_F1_ECCENTRICITY: (
+        "簇成员不变，仅按每簇 eccentricity 有效值均值升序重新编号；1 为最小均值。"
+        "这只是编号视角，不是重新聚类，也不改变 UMAP、K 或统计标签对应的成员。"
+    ),
+    _FIG_F1_LOG_AREA: (
+        "簇成员不变，仅按每簇 log(area) 有效值均值升序重新编号；1 为最小均值。"
+        "用于沿尺寸轴阅读相同 UMAP，不改变簇组成或 K。"
+    ),
+    _FIG_F1_INTENSITY: (
+        "簇成员不变，仅按每簇 intensity 有效值均值升序重新编号；1 为最小均值。"
+        "亮度梯度可能包含成像批次，不自动代表生物学分级。"
+    ),
+}
+
+
+def _figure_guide(doc: _FigureDoc) -> str:
+    try:
+        return _FIGURE_GUIDES[doc.name]
+    except KeyError as exc:
+        raise KeyError(f"图 {doc.name} 没有指标与读图说明：请同步 figures._FIGURE_GUIDES") from exc
+
+
+def _order_phrase_for_readme(out: Path) -> str:
+    """README 用的排序短语：从 figures 目录的兄弟 `analysis/kmeans_metrics.json` 尽力读排序口径。
+
+    读不到（目录孤立 / 旧产物 / JSON 损坏）就用默认短语（偏心率递增）——README 是说明性文本，
+    不值得为它抛错。渲染静态图走的是 `render_static` 里 `_ordering_phrase(inputs.metrics)`，
+    两条路最终是同一份 metrics。
+    """
+    metrics_path = out.parent / _ANALYSIS_SUBDIR / _METRICS_FILE
+    try:
+        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _DEFAULT_ORDER_PHRASE
+    return _ordering_phrase(metrics)
+
+
 def _readme_lines(out: Path) -> list[str]:
-    """把 `_FIGURE_DOCS` + 本目录的实际文件情况拼成 markdown 行（纯函数，便于测试）。"""
+    """把 `_FIGURE_DOCS` + 本目录的实际文件情况拼成 markdown 行（纯函数，便于测试）。
+
+    状态三态：**已生成** / **未生成（条件未满足）** / **缺失**。条件图（`conditional` 非 None 的变体）
+    不存在是预期状态（实例数没过阈值、Stage1 没落 is_small 列），不进"缺失"清单、也不提示重跑；
+    只有主清单的图缺了才算缺失。
+    """
     present = [doc for doc in _FIGURE_DOCS if (out / doc.name).exists()]
-    missing = [doc for doc in _FIGURE_DOCS if doc not in present]
+    unavailable = [doc for doc in _FIGURE_DOCS if doc not in present]
+    missing = [doc for doc in unavailable if not doc.conditional]
+    deferred = [doc for doc in unavailable if doc.conditional]
     lines = [
         "# 图说明：Stage 7 出图目录",
         "",
@@ -1729,6 +3265,12 @@ def _readme_lines(out: Path) -> list[str]:
         "",
         f"- 已生成 **{len(present)} / {len(_FIGURE_DOCS)}** 张。",
     ]
+    if deferred:
+        lines.append(
+            f"- 未生成 {len(deferred)} 张（条件未满足，属预期，不需要重跑）："
+            + "、".join(f"`{doc.name}`（{doc.conditional}）" for doc in deferred)
+            + "。"
+        )
     if missing:
         lines.append(
             f"- 缺失 {len(missing)} 张：{'、'.join(f'`{doc.name}`' for doc in missing)}"
@@ -1739,7 +3281,13 @@ def _readme_lines(out: Path) -> list[str]:
         "| 文件 | 一句话 | 状态 |",
         "|---|---|---|",
     ]
-    lines += [f"| `{doc.name}` | {doc.title} | {'已生成' if doc in present else '**缺失**'} |" for doc in _FIGURE_DOCS]
+    lines += [
+        f"| `{doc.name}` | {doc.title} | "
+        + ("已生成" if doc in present else ("条件未满足" if doc.conditional else "**缺失**"))
+        + " |"
+        for doc in _FIGURE_DOCS
+    ]
+    order_phrase = _order_phrase_for_readme(out)
     lines += [
         "",
         "## 读图前先记住这三条口径",
@@ -1753,8 +3301,10 @@ def _readme_lines(out: Path) -> list[str]:
             "只能读“两个采样点之间的差异”。"
         ),
         (
-            "3. **簇号 1..K 是按簇内平均偏心率递增排的**（配色 blue→red 同序，越红越扁长）："
-            "簇号是排序结果，本身没有生物学含义，换一次 K 就会重排。"
+            f"3. **簇号 1..K 是按簇内{order_phrase}排的**（配色 blue→red 同序"
+            f"{'，越红越扁长' if order_phrase == _DEFAULT_ORDER_PHRASE else ''}）："
+            "簇号是排序结果，本身没有生物学含义，换一次排序键或 K 就会重排（排序口径见 "
+            "`analysis/kmeans_metrics.json` 的 `ordering_score`）。"
         ),
         "",
     ]
@@ -1769,6 +3319,7 @@ def _readme_lines(out: Path) -> list[str]:
                 f"### `{doc.name}` — {doc.title}",
                 "",
                 f"- **是什么**：{doc.what}",
+                f"- **指标与计算**：{_figure_guide(doc)}",
                 f"- **怎么读**：{doc.reading}",
                 f"- **依赖**：{doc.inputs}",
                 "",
@@ -1798,11 +3349,12 @@ def _readme_lines(out: Path) -> list[str]:
 
 
 def write_figure_readme(outdir: Path) -> Path:
-    """把 13 张图的说明写进 `<outdir>/README.md`，返回该文件路径。
+    """把全部图（主清单 + 条件生成的变体）的说明写进 `<outdir>/README.md`，返回该文件路径。
 
     内容全部来自 `_FIGURE_DOCS`（与出图代码同一个模块，改图时顺手改文档），并根据**目录里实际存在的
-    文件**标注“已生成 / 缺失”——所以 `render_static` 之后跑一次、`render_temporal` 之后再跑一次，
-    最后留下的那份说明与实际目录一致。先写 `<outdir>/.tmp-README.md` 再 `replace`，不会留下半份文件。
+    文件**标注“已生成 / 条件未满足 / 缺失”（三态的判据见 `_readme_lines` 的 docstring）——所以
+    `render_static` 之后跑一次、`render_temporal` 之后再跑一次，最后留下的那份说明与实际目录一致。
+    先写 `<outdir>/.tmp-README.md` 再 `replace`，不会留下半份文件。
     """
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
@@ -1813,8 +3365,18 @@ def write_figure_readme(outdir: Path) -> Path:
     return target
 
 
-def render_static(analysis_dir: Path, outdir: Path, force_single_cluster: bool = False) -> list[Path]:
-    """画 Spec §6-Stage7 的静态图 F1–F6b，返回写出的 PNG 路径（顺序与文件名清单一致）。
+def render_static(
+    analysis_dir: Path, outdir: Path, force_single_cluster: bool = False, exclude_small: bool = False
+) -> list[Path]:
+    """画 Spec §6-Stage7 的静态图（F1–F6b + F12–F31），返回写出的文件路径。
+
+    主图永远是 `_FIGURE_NAMES` 里的 27 张。此外按条件追加**显示层变体**（不改嵌入、聚类与任何统计）：
+
+    - **剔除小实例版**（`*_no-small.png`）：Stage1 落了 `is_small` 列且仍有非小实例时，F1/F2 各出一张
+      只画 `is_small=False` 的变体（全部实例都是小实例时 `warnings.warn` 并跳过）；
+    - **指标编号版**：F1 主图使用 Stage5 当前排序键，另为 `eccentricity` / `log_area` /
+      `intensity` 中尚未使用的指标生成同景观、同簇成员、不同编号的视图。自定义 `cluster_order`
+      不属于这三类时，三张标准指标视图全部生成。
 
     Parameters
     ----------
@@ -1822,14 +3384,22 @@ def render_static(analysis_dir: Path, outdir: Path, force_single_cluster: bool =
         **与真实 `output/` 同构的目录树根**（其下有 `analysis/`、`modules/`、`instances/`、
         `preprocessed/`）。测试把它指向一棵合成小树，所以本函数从不假设真实数据集存在。
     outdir : Path
-        图的落盘目录（不存在时创建）。七张图先渲染到 `<outdir>/.tmp-<文件名>`，**全部成功**后才逐个
-        `replace` 成正式文件名：渲染失败时上一次的好图原样保留，也不会留下半成品。
+        图的落盘目录（不存在时创建）。全部文件（主图 + 变体 + 审计 JSON）先渲染到
+        `<outdir>/.tmp-<文件名>`，**全部成功**后才逐个 `replace` 成正式文件名：渲染失败时上一次的
+        好图原样保留，也不会留下半成品。
     force_single_cluster : bool
         把所有实例当成一个簇来画（退化路径）。用途是把"K=1 也不能崩"这条约束变成可测的开关：
         真实数据上 K>=2（Stage 5 的 elbow 扫描下界是 2），但簇数退化成 1 时所有图仍应出得来。
+    exclude_small : bool
+        **UMAP 图（F1/F2/F3）的散点忽略 `is_small=True` 的实例**（`run_all --exclude-small` 透传）。
+        仅显示层：嵌入、簇划分与所有统计不变（小实例照常参与 Stage3/5），F4–F6b 是簇统计也不受
+        影响。开启时主图本身就是过滤版，`*_no-small.png` 变体不再重复生成（与主图一样）；
+        Stage1 没落 `is_small` 列或全部实例都是小实例时 `warnings.warn` 并按全实例画（不许静默、
+        也不许出空图）。
 
     每一步的失败都抛带阶段名的中文 ValueError（缺哪个产物就说该跑哪一阶段），不静默少画；
-    降级（缺中文字体 / 部分实例没有代表图 / 强制单簇）一律走 `warnings.warn`，并在汇总日志行里重中一次。
+    降级（缺中文字体 / 部分实例没有代表图 / 强制单簇 / 变体未触发）一律走 `warnings.warn`
+    或汇总日志行，并在汇总日志行里重中一次。
     """
     root = Path(analysis_dir)
     out = Path(outdir)
@@ -1856,7 +3426,6 @@ def render_static(analysis_dir: Path, outdir: Path, force_single_cluster: bool =
         patch_index, [uid for cluster_uids in selection.uids_by_cluster.values() for uid in cluster_uids]
     )
     panels = _cluster_panels(coords, clusters, uids, patches_native, patches_sift, small_uids=small_uids)
-    density = _density_fields(coords, clusters)
     clustermap = _clustermap_display(inputs.cluster_map)
     small_note = (
         f"{_SMALL_SKIP_NOTE}（跳过 {selection.n_excluded_small} 个候选"
@@ -1869,17 +3438,245 @@ def render_static(analysis_dir: Path, outdir: Path, force_single_cluster: bool =
         else None
     )
 
-    renderers = (
-        lambda path: _plot_f1(path, coords, clusters, panels, k=inputs.metrics.get("k"), small_note=small_note),
-        lambda path: _plot_f2(path, coords, inputs.frame["day"].to_numpy(), inputs.frame["fov"].to_numpy()),
-        lambda path: _plot_f3(path, coords, clusters, density),
+    days = inputs.frame["day"].to_numpy()
+    fovs = inputs.frame["fov"].to_numpy()
+
+    # —— --exclude-small：UMAP 图（F1/F2/F3）的散点忽略 is_small 实例（仅显示层）——
+    # 判定读的是 Stage1 落盘的 is_small 列（阈值 config.SMALL_AREA_FLAG_PX 在 Stage1 打标时就用掉了）。
+    # 嵌入、簇划分与所有统计不变；F4–F6b 是簇统计、F7–F11 是时间图，都不受影响。
+    draw_keep: np.ndarray | None = None
+    exclude_note: str | None = None
+    if exclude_small:
+        if not small_flags:
+            warnings.warn(
+                "--exclude-small：Stage1 的实例汇总表没有 is_small 列，无从过滤，UMAP 图按全实例画",
+                UserWarning,
+                stacklevel=2,
+            )
+        elif all(uid in small_uids for uid in uids):
+            warnings.warn(
+                f"--exclude-small：全部 {len(uids)} 个实例都是 is_small（面积 < {cfg.SMALL_AREA_FLAG_PX} px²），"
+                "UMAP 图按全实例画（空景观没有信息）",
+                UserWarning,
+                stacklevel=2,
+            )
+        else:
+            draw_keep = np.array([uid not in small_uids for uid in uids], dtype=bool)
+            exclude_note = (
+                f"--exclude-small：UMAP 图已忽略 is_small（面积 < {cfg.SMALL_AREA_FLAG_PX} px²）的 "
+                f"{len(uids) - int(draw_keep.sum())}/{len(uids)} 个实例"
+                "（仅显示层；嵌入与簇划分仍含全部实例）"
+            )
+    if draw_keep is None:
+        draw_coords, draw_clusters, draw_days, draw_fovs = coords, clusters, days, fovs
+    else:
+        draw_coords, draw_clusters = coords[draw_keep], clusters[draw_keep]
+        draw_days, draw_fovs = days[draw_keep], fovs[draw_keep]
+    # F3 的密度场与叠点也用绘制集：主景观排除了小实例而 F3 还包含，读图就自相矛盾了
+    density = _density_fields(draw_coords, draw_clusters)
+
+    # —— 显示层变体的"族"：全实例族（主图本身）+ 剔除小实例族（Stage1 落了 is_small 列时）——
+    # 族只决定"画哪些点"：嵌入、簇划分与所有统计跟主图完全一致（小实例照常参与 Stage3/5；
+    # 为什么不从数据里删它们，见 config.SMALL_AREA_FLAG_PX 上方注释）。Stage1 没落 is_small 列时
+    # `_small_flags` 已经警告过，这里不重复出族。
+    families: list[tuple[str, np.ndarray | None, str | None]] = [("all", None, None)]
+    if small_uids:
+        keep = np.array([uid not in small_uids for uid in uids], dtype=bool)
+        if not keep.any():
+            warnings.warn(
+                f"全部 {len(uids)} 个实例都是 is_small（面积 < {cfg.SMALL_AREA_FLAG_PX} px²）："
+                "no-small 变体不生成（空景观没有信息），主图不受影响",
+                UserWarning,
+                stacklevel=2,
+            )
+        else:
+            families.append(
+                (
+                    "no_small",
+                    keep,
+                    (
+                        f"已剔除 is_small（面积 < {cfg.SMALL_AREA_FLAG_PX} px²）的 "
+                        f"{int(len(uids) - keep.sum())}/{len(uids)} 个实例"
+                        "（仅显示层过滤；嵌入与簇划分仍含全部实例）"
+                    ),
+                )
+            )
+
+    names: list[str] = list(_FIGURE_NAMES)
+    # --exclude-small 生效时，F1/F2 的散点用绘制集、坐标范围与簇号标注仍用全量（位置不漂移）；
+    # 不生效时（draw_keep is None）不传任何附加参数——与旧口径的调用完全一致，输出逐位不变。
+    full_view = coords if draw_keep is not None else None
+    order_phrase = _ordering_phrase(inputs.metrics)
+    renderers: list[Callable[[Path], object]] = [
+        lambda path: _plot_f1(
+            path,
+            draw_coords,
+            draw_clusters,
+            panels,
+            k=inputs.metrics.get("k"),
+            small_note=small_note,
+            view_coords=full_view,
+            label_coords=full_view,
+            label_clusters=clusters if draw_keep is not None else None,
+            note=exclude_note,
+            order_phrase=order_phrase,
+        ),
+        lambda path: (
+            _plot_f2(
+                path,
+                draw_coords,
+                draw_days,
+                draw_fovs,
+                view_coords=full_view,
+                note=exclude_note,
+                colour_days=days,
+                colour_fovs=fovs,
+            )
+            if draw_keep is not None
+            else _plot_f2(path, draw_coords, draw_days, draw_fovs)
+        ),
+        lambda path: _plot_f3(path, draw_coords, draw_clusters, density),
         lambda path: _plot_f4(path, inputs.type_scores, inputs.scope_scores, inputs.score_source),
         lambda path: _plot_f5(path, inputs.module_expr, clusters, clustermap),
         lambda path: _plot_f6(path, inputs.features, clusters),
-        lambda path: _plot_f6b(path, clusters, inputs.frame["day"].to_numpy()),
+        lambda path: _plot_f6b(path, clusters, days),
+        lambda path: _plot_f12(path, inputs.frame, inputs.features),
+        lambda path: _plot_f13(path, inputs.frame, inputs.features),
+        lambda path: _plot_f14(path, inputs.frame, inputs.features),
+        lambda path: _plot_f15(
+            path, inputs.frame.iloc[draw_keep] if draw_keep is not None else inputs.frame,
+            inputs.features.iloc[draw_keep] if draw_keep is not None else inputs.features,
+            full_view,
+        ),
+        lambda path: _plot_f16(
+            path, inputs.frame.iloc[draw_keep] if draw_keep is not None else inputs.frame,
+            inputs.features.iloc[draw_keep] if draw_keep is not None else inputs.features,
+            full_view,
+        ),
+        lambda path: _plot_f17(
+            path, inputs.frame.iloc[draw_keep] if draw_keep is not None else inputs.frame,
+            inputs.features.iloc[draw_keep] if draw_keep is not None else inputs.features,
+            full_view,
+        ),
+        lambda path: _plot_f18(
+            path,
+            inputs.frame.iloc[draw_keep] if draw_keep is not None else inputs.frame,
+            inputs.spatial.iloc[draw_keep] if draw_keep is not None else inputs.spatial,
+        ),
+        lambda path: _plot_f19(
+            path,
+            inputs.frame.iloc[draw_keep] if draw_keep is not None else inputs.frame,
+            inputs.spatial.iloc[draw_keep] if draw_keep is not None else inputs.spatial,
+            inputs.features.iloc[draw_keep] if draw_keep is not None else inputs.features,
+        ),
+        lambda path: _plot_f20(path, inputs.frame, inputs.features),
+        lambda path: _plot_f21(path, inputs.frame),
+        lambda path: _plot_f22(path, inputs.frame, inputs.all_features),
+        lambda path: _plot_f23(path, inputs.frame, inputs.features),
+        lambda path: _plot_f24(path, inputs.frame, inputs.features),
+        lambda path: _plot_f25(path, inputs.frame, inputs.features),
+        lambda path: _plot_f26(path, inputs.frame, inputs.features),
+        lambda path: _plot_f27(path, inputs.frame, inputs.features),
+        lambda path: _plot_f28(path, inputs.frame, inputs.features),
+        lambda path: _plot_f29(path, inputs.frame),
+        lambda path: _plot_f30(path, inputs.metrics),
+        lambda path: _plot_f31(inputs, path),
+    ]
+    variant_summary: list[str] = []
+
+    # —— no-small 变体：散点只画非小实例，坐标范围仍用全量坐标（与主图同一坐标系）——
+    # --exclude-small 生效时主图本身就是过滤版，变体与主图重复，不再生成（README 标"条件未满足"）。
+    for _family, keep, family_note in families:
+        if draw_keep is not None:
+            continue
+        if keep is None:
+            continue
+        family_coords = coords[keep]
+        family_clusters = clusters[keep]
+        family_days = days[keep]
+        family_fovs = fovs[keep]
+        names.extend((_FIG_F1_NOSMALL, _FIG_F2_NOSMALL))
+        renderers.extend(
+            (
+                lambda path, c=family_coords, cl=family_clusters, n=family_note: _plot_f1(
+                    path, c, cl, panels, k=inputs.metrics.get("k"), view_coords=coords, note=n,
+                    order_phrase=order_phrase
+                ),
+                lambda path, c=family_coords, d=family_days, f=family_fovs, n=family_note: _plot_f2(
+                    path, c, d, f, view_coords=coords, note=n, colour_days=days, colour_fovs=fovs
+                ),
+            )
+        )
+        variant_summary.append(f"no-small 变体 {len(family_coords)}/{len(coords)} 个实例 → 2 张")
+
+    # 按指标重编号只重排现有簇的标签，不重跑 UMAP/k-means；代表图按新的编号重新选。
+    current_metric = _normalise_cluster_metric(
+        inputs.metrics.get("ordering_score", {}).get(
+            "feature", inputs.metrics.get("eccentricity_score", {}).get("feature", _ECCENTRICITY_FEATURE)
+        )
     )
+    for metric, name in (
+        (_ECCENTRICITY_FEATURE, _FIG_F1_ECCENTRICITY),
+        (_LOG_AREA_FEATURE, _FIG_F1_LOG_AREA),
+        (_INTENSITY_FEATURE, _FIG_F1_INTENSITY),
+    ):
+        if metric == current_metric:
+            continue
+        metric_clusters = _relabel_clusters_by_metric(clusters, inputs.features, metric)
+        metric_selection = _representative_uid_selection(
+            coords, metric_clusters, uids, patch_index, small_uids=small_uids
+        )
+        metric_uids = [
+            uid for cluster_uids in metric_selection.uids_by_cluster.values() for uid in cluster_uids
+        ]
+        metric_native, metric_sift = _read_patch_arrays(patch_index, metric_uids)
+        metric_panels = _cluster_panels(
+            coords, metric_clusters, uids, metric_native, metric_sift, small_uids=small_uids
+        )
+        metric_small_note = (
+            f"{_SMALL_SKIP_NOTE}（跳过 {metric_selection.n_excluded_small} 个候选"
+            + (
+                f"；簇 {'、'.join(str(cluster) for cluster in metric_selection.fallback_clusters)}"
+                " 内没有非小实例，只能含小实例"
+                if metric_selection.fallback_clusters
+                else ""
+            )
+            + "）"
+            if small_uids
+            else None
+        )
+        metric_draw_clusters = (
+            metric_clusters if draw_keep is None else metric_clusters[draw_keep]
+        )
+        names.append(name)
+        renderers.append(
+            lambda path, dc=draw_coords, mc=metric_draw_clusters, mp=metric_panels, m=metric,
+            msn=metric_small_note: _plot_f1(
+                path,
+                dc,
+                mc,
+                mp,
+                k=inputs.metrics.get("k"),
+                small_note=msn,
+                view_coords=full_view,
+                note=f"同一 UMAP 与簇成员，仅按每簇平均 {m} 升序重新编号",
+                order_phrase=f"平均 {m} 递增",
+            )
+        )
+    generated_metrics = 3 - int(current_metric in _STANDARD_CLUSTER_METRICS)
+    variant_summary.append(f"F1 指标编号视图 {generated_metrics} 张（当前排序键：{current_metric or '未知'}）")
+
     # 先写临时文件，全部成功后才换成正式文件名（不在渲染前删旧图）
-    paths = _stage_and_replace(out, _FIGURE_NAMES, renderers)
+    paths = _stage_and_replace(out, names, renderers)
+    for obsolete_name in _OBSOLETE_FIGURE_NAMES:
+        (out / obsolete_name).unlink(missing_ok=True)
+    current_metric_name = {
+        _ECCENTRICITY_FEATURE: _FIG_F1_ECCENTRICITY,
+        _LOG_AREA_FEATURE: _FIG_F1_LOG_AREA,
+        _INTENSITY_FEATURE: _FIG_F1_INTENSITY,
+    }.get(current_metric)
+    if current_metric_name:
+        (out / current_metric_name).unlink(missing_ok=True)
     # 图说明随图一起更新（列出的是本目录**实际存在**的图，所以时间图那部分此时可能还标“缺失”）
     readme = write_figure_readme(out)
 
@@ -1888,11 +3685,13 @@ def render_static(analysis_dir: Path, outdir: Path, force_single_cluster: bool =
         if _CJK_FONT is not None
         else f"；警告：未找到中文字体（候选 {' / '.join(_CJK_FONT_CANDIDATES)}），图注中文会渲染成方框"
     )
+    variant_note = f"；变体：{'；'.join(variant_summary)}" if variant_summary else ""
     print(
-        f"Stage7 静态图完成：{len(paths)} 张（{len(clusters)} 个实例、"
+        f"Stage7 静态图完成：{len(paths)} 个文件（{len(clusters)} 个实例、"
         f"{len(np.unique(clusters))} 个簇、contribution 来源 {inputs.score_source}；"
         f"F3 密度场用 {int(_DENSITY_BINS)}×{int(_DENSITY_BINS)} 共用网格 + 固定核，"
-        f"刻意不同于 SPOT 的逐条件带宽）→ {out}；图说明 → {readme}{font_note}"
+        f"刻意不同于 SPOT 的逐条件带宽{variant_note}"
+        f"{f'；{exclude_note}' if exclude_note else ''}）→ {out}；图说明 → {readme}{font_note}"
     )
     return paths
 
@@ -2318,6 +4117,7 @@ def _plot_f7(path: Path, inputs: _TemporalInputs) -> Path:
             "（一步跨 3 天或 2 天，且 motion 已置空），不能读成速率",
             fontsize=9,
         )
+        _add_deprecated_footer(fig, _FIG_F7)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
 
@@ -2515,6 +4315,7 @@ def _plot_f8(path: Path, inputs: _TemporalInputs) -> Path:
             "一步 = day0→day3 或 day3→day5（两步真实宽度是 72 h 与 48 h，且 motion 已置空）：这是频率，不是速率",
             fontsize=9,
         )
+        _add_deprecated_footer(fig, _FIG_F8)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     if not edges and n_clusters >= 2:
         warnings.warn(
@@ -2720,6 +4521,7 @@ def _plot_f9(path: Path, inputs: _TemporalInputs) -> Path:
             f"时间轴只有 {len(inputs.bin_frame_idx)} 个离散采样点，不是连续视频，不能读成速度",
             fontsize=9,
         )
+        _add_deprecated_footer(fig, _FIG_F9)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
 
     if total_long == 0:
@@ -2837,6 +4639,7 @@ def _plot_affinity_figure(
     names: list[str],
     suptitle: str,
     notes: Sequence[str],
+    figure_name: str,
 ) -> Path:
     """F10a/F10b 共用：上方 dendrogram、下方亲和热图（矩阵已按叶序排好，格子标数值）。
 
@@ -2898,6 +4701,7 @@ def _plot_affinity_figure(
         lines = [line for note in notes for line in _wrap_caption(note)]
         fig.text(0.02, -0.06, "\n".join(lines), ha="left", va="top", fontsize=7)
         fig.suptitle(suptitle, fontsize=9)
+        _add_deprecated_footer(fig, figure_name)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     return path
 
@@ -2933,6 +4737,7 @@ def _plot_f10a(path: Path, inputs: _TemporalInputs) -> Path:
         names,
         suptitle=f"F10a · 视野级表型轨迹亲和（{len(names)} 个视野；DTW 指数核，读盘自 affinity.npz）",
         notes=notes,
+        figure_name=_FIG_F10A,
     )
 
 
@@ -3001,6 +4806,7 @@ def _plot_f10b(path: Path, inputs: _TemporalInputs) -> Path:
         names,
         suptitle=f"F10b · 簇级表型轨迹亲和（{len(names)} 个簇；质心轨迹 + DTW 指数核）",
         notes=notes,
+        figure_name=_FIG_F10B,
     )
 
 
@@ -3155,6 +4961,7 @@ def _plot_f11(path: Path, inputs: _TemporalInputs) -> Path:
             "* = 复合配准偏移超过上限（QC 告警，匹配仍按该偏移进行）",
             fontsize=8,
         )
+        _add_deprecated_footer(fig, _FIG_F11)
         fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     if total_events == 0:
         warnings.warn(

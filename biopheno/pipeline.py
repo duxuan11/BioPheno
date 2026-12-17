@@ -63,18 +63,32 @@ def _tee_to(path: Path) -> Iterator[None]:
         yield
 
 
-def _stage_specs(root: Path) -> tuple[tuple[str, Callable[[], object]], ...]:
+def _stage_specs(
+    root: Path,
+    exclude_small: bool = False,
+    log_area: bool = False,
+    cluster_order: str | None = None,
+    cluster_order_desc: bool | None = None,
+) -> tuple[tuple[str, Callable[[], object]], ...]:
     """按顺序返回 (日志/耗时用的阶段名, 无参调用)。名字在函数内查找模块全局，测试可 monkeypatch。"""
     return (
         ("stage1_instances", lambda: run_stage1()),
-        ("stage2_features", lambda: run_stage2()),
+        # log_area 是 --log-area 的透传：形状特征块末尾追加 log_area/log_convex_area（本项目扩展）
+        ("stage2_features", lambda: run_stage2(log_area=log_area)),
         ("stage3_preprocess", lambda: run_stage3()),
         ("stage4_modules", lambda: run_stage4()),
-        ("stage5_landscape", lambda: run_stage5()),
+        # cluster_order / cluster_order_desc 是 --cluster-order / --cluster-order-desc 的透传：
+        # Stage5 给簇编号的排序键与方向（None = 用 config 默认，即论文的偏心率升序）。
+        # Stage7 从 metrics 读取该键，并补齐 F1 的其余标准指标编号视图。
+        ("stage5_landscape", lambda: run_stage5(cluster_order=cluster_order, cluster_order_desc=cluster_order_desc)),
         ("stage6_tracks", lambda: run_stage6()),
         ("stage6b_temporal_stats", lambda: run_stage6b()),
-        # 静态图吃 output/ 根（它自己派生 analysis/ modules/ instances/ preprocessed/）
-        ("stage7_static_figures", lambda: render_static(root, root / report_mod.FIGURES_SUBDIR)),
+        # 静态图吃 output/ 根（它自己派生 analysis/ modules/ instances/ preprocessed/）；
+        # exclude_small 是 --exclude-small 的透传：UMAP 图（F1/F2/F3）不画 is_small 实例（仅显示层）
+        (
+            "stage7_static_figures",
+            lambda: render_static(root, root / report_mod.FIGURES_SUBDIR, exclude_small=exclude_small),
+        ),
         # 时间图的输入全在 analysis/ 里，显式指到子目录，免得依赖"两种写法都接受"的兜底
         ("stage7_temporal_figures", lambda: render_temporal(root / "analysis", root / report_mod.FIGURES_SUBDIR)),
     )
@@ -86,12 +100,29 @@ def _write_timings(path: Path, timings: dict) -> None:
     path.write_text(json.dumps(timings, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_all() -> Path:
+def run_all(
+    exclude_small: bool = False,
+    log_area: bool = False,
+    cluster_order: str | None = None,
+    cluster_order_desc: bool | None = None,
+) -> Path:
     """跑完整条流水线，返回写出的 `output/report.md` 路径；任一阶段失败都会把异常再抛出。
 
     顺序：Stage1 → Stage2 → Stage3 → Stage4 → Stage5 → Stage6 → Stage6b → 静态图 F1–F6b →
     时间图 F7–F11 → 报告。每个阶段一份 `<阶段名>.log`，耗时写进 `logs/run_all_timings.json`
     （每跑完一个阶段就刷新一次，所以中途崩掉也看得到已经花了多久）。
+
+    `exclude_small=True`（`run_all.py --exclude-small`）：Stage 7 的 UMAP 图（F1/F2/F3）不画
+    `is_small=True` 的实例（阈值 `config.SMALL_AREA_FLAG_PX`，Stage 1 打标）。仅显示层——嵌入、
+    簇划分与所有统计不受影响；F4–F6b 与时间图照旧用全实例。
+
+    `log_area=True`（`run_all.py --log-area`）：Stage 2 在形状特征块末尾追加 `log_area` /
+    `log_convex_area`（本项目扩展，非论文特征集；Stage 3 会把它们按 shape/binary morphology
+    分组等权）。启用后景观与统计是**新口径**，与历史运行不可比；QC 记 `added_log_columns`。
+
+    `cluster_order` / `cluster_order_desc`（`run_all.py --cluster-order / --cluster-order-desc`）：
+    Stage 5 给簇编号的排序键与方向（None = 用 config 默认，即论文的偏心率升序）。motion 类键会被
+    拒绝（Stage2 有意跳过）；换键只重编号，UMAP / 聚类 / 统计不受影响，但簇号含义与论文及历史运行不可比。
     """
     root = Path(cfg.OUTPUT_ROOT)
     log_dir = root / report_mod.LOG_SUBDIR
@@ -106,7 +137,13 @@ def run_all() -> Path:
     t_all = time.perf_counter()
     current = "（尚未开始）"
     try:
-        for name, run in _stage_specs(root):
+        for name, run in _stage_specs(
+            root,
+            exclude_small=exclude_small,
+            log_area=log_area,
+            cluster_order=cluster_order,
+            cluster_order_desc=cluster_order_desc,
+        ):
             current = name
             print(f"==> {name}")
             t0 = time.perf_counter()

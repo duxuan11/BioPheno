@@ -56,6 +56,26 @@ _FIGURES: tuple[str, ...] = (
     "F5_sam_modules.png",
     "F6_cluster_feature_bars.png",
     "F6b_cluster_day_composition.png",
+    "F12_log_area_histograms.png",
+    "F13_eccentricity_histograms.png",
+    "F14_intensity_histograms.png",
+    "F15_umap_log_area.png",
+    "F16_umap_eccentricity.png",
+    "F17_umap_intensity.png",
+    "F18_spatial_clusters_day_fov.png",
+    "F19_spatial_log_area_day_fov.png",
+    "F20_day0_relative_change_heatmap.png",
+    "F21_umap_fov_centroid_trajectories.png",
+    "F22_cluster_feature_heatmap.png",
+    "F23_ecdf_log_area.png",
+    "F24_ecdf_eccentricity.png",
+    "F25_ecdf_intensity.png",
+    "F26_raincloud_log_area.png",
+    "F27_raincloud_eccentricity.png",
+    "F28_raincloud_intensity.png",
+    "F29_cluster_proportion_consistency.png",
+    "F30_k_selection_diagnostics.png",
+    "F31_qc_overview.png",
     "F7_stacked_cluster_proportions.png",
     "F8_transition_graph.png",
     "F9_umap_trajectories.png",
@@ -808,8 +828,11 @@ def test_report_lists_figures_with_paper_mapping(fake_full_output):
     text = _text(report.write_report(fake_full_output))
     for name in _FIGURES:
         assert name in text, f"报告图索引缺少 {name}"
-    # 每张图都要带“论文 Fig. …”的对应关系，所以 "Fig." 的出现次数不少于图数。
-    assert text.count("Fig.") >= len(_FIGURES)
+    # 有论文映射的图必须带“Fig.”；论文无对应图（如 F6b / F11 / F12-14）不计入这个下限。
+    expected_fig_refs = sum(1 for _name, paper, _purpose in report._FIGURE_INDEX if "Fig." in paper)
+    assert text.count("Fig.") >= expected_fig_refs
+    assert not any("_sample-r" in name for name, _paper, _purpose in report._FIGURE_INDEX)
+    assert len(report._CONDITIONAL_FIGURES) == 5
     # F10 的两版必须都出现（Spec §6-Stage6-5 的双版本要求）
     assert "F10a" in text and "F10b" in text
 

@@ -7,6 +7,10 @@
 为了让特征表与论文 2185 维的命名口径对齐、且下游一眼能看出"漏"是故意的，motion 家族以
 同名 **NaN 列**占位（`motion_placeholder_names()`），Stage 5 会按 NaN 把它们剔除并记录。
 
+**--log-area（本项目扩展，默认关闭）**：`run_stage2(log_area=True)` 在 ECT 降维后的形状块
+末尾追加 `log_area` / `log_convex_area` 两列（`_append_log_area_columns`）——原始面积类特征
+常因 σ=2 高方差过滤进不了景观，对数压缩后可以；QC 逐视野记 `added_log_columns`。
+
 本模块只读 `SPOT/`，不修改它。
 """
 
@@ -130,6 +134,35 @@ def _collapse_single_frame(X: np.ndarray, n: int) -> np.ndarray:
     if arr.ndim == 2 and arr.shape[0] == n:
         return arr
     _fail(f"SPOT 返回的特征形状 {arr.shape} 与预期的 ({n}, 1, D) 不符，无法折叠成 (N, D)")
+
+
+# —— --log-area 的追加列（本项目扩展，非论文特征集）——
+# 动机：原始 area/convex_area 方差大，Stage3 的 σ=2 高方差过滤通常把它们拒之门外；取对数把方差
+# 压进阈值内，让"尺寸"以可用形式进入景观。元组 = (源列, 追加列名)；Stage3 的分组包装
+# （preprocess._LOG_FEATURE_GROUPS）按同样的名字把追加列分进 shape/binary morphology。
+_LOG_AREA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("area", "log_area"),
+    ("convex_area", "log_convex_area"),
+)
+
+
+def _append_log_area_columns(X: np.ndarray, names: list[str]) -> tuple[np.ndarray, list[str]]:
+    """在（ECT 降维后的）形状特征块末尾追加 log(源列) 两列，返回 `(新矩阵, 新列名表)`。
+
+    clip(·, 1, None) 守卫 area ≥ 1 px（实例至少占 1 像素），防 log(0) = -inf 被下游
+    当非有限列剔除；源列缺失时直接报错（SPOT 的输出契约变了，宁可炸也不静默少加）。
+    追加位置选在 `reduce_ecc_features` 之后：不进逐帧路径、不与 ECT 降维机器交互，
+    单点追加、单点记账（run_stage2 写进 stage2_qc 的 added_log_columns）。
+    """
+    columns: list[np.ndarray] = []
+    appended: list[str] = []
+    for source, target in _LOG_AREA_COLUMNS:
+        if source not in names:
+            _fail(f"要算 {target}，但形状特征块里没有源列 {source}（SPOT 的输出契约变了？拒绝静默少加）")
+        column = np.asarray(X[:, names.index(source)], dtype=np.float64)
+        columns.append(np.log(np.clip(column, 1.0, None))[:, None])
+        appended.append(target)
+    return np.hstack([X, *columns]), [*names, *appended]
 
 
 def compute_shape_features(
@@ -528,11 +561,17 @@ def _stage2_frame(day: str, fov: str, *, stage1_uids: dict[str, set[str]] | None
     return result
 
 
-def run_stage2(days: list[str] | None = None, fovs: list[str] | None = None) -> pd.DataFrame:
+def run_stage2(
+    days: list[str] | None = None, fovs: list[str] | None = None, log_area: bool = False
+) -> pd.DataFrame:
     """跑完 Stage 2 并落盘（Spec §6-Stage2）：逐视野算形状+外观，汇总成实例 × 特征表。
 
     days/fovs 缺省时用 `cfg.DAYS` 的全部天数与 `cfg.FOVS` 的全部视野（与 `run_stage1` 一致；
     测试靠显式传参，不依赖真实数据）。`cfg.*` 一律在**调用时**读取，测试才能 monkeypatch。
+
+    `log_area=True`（`run_all --log-area` 透传）：在形状特征块末尾追加 `log_area` /
+    `log_convex_area` 两列（本项目扩展，非论文特征集；QC 逐视野记 `added_log_columns`）。
+    False 时输出与不加该参数时逐位一致。
 
     ECT 降维在**全部视野拼起来之后一次性拟合**：逐视野各拟合一个 Nystroem 会把 9 个互不相同的
     投影空间拼进同一张表，列名相同、语义不同，是静默错误。
@@ -621,6 +660,11 @@ def run_stage2(days: list[str] | None = None, fovs: list[str] | None = None) -> 
 
     n_ect_filled = _fill_nonfinite_ect(shape_all, shape_names)
     shape_reduced, names_reduced = reduce_ecc_features(shape_all, shape_names, cfg.ECC_N_DIM)
+    # —— --log-area：在降维后的形状块末尾追加 log 列（追加口径见 _append_log_area_columns）——
+    added_log_columns: list[str] = []
+    if log_area:
+        shape_reduced, names_reduced = _append_log_area_columns(shape_reduced, names_reduced)
+        added_log_columns = [target for _source, target in _LOG_AREA_COLUMNS]
 
     # motion 故意不计算：以同名 NaN 列占位，让下游一眼看出是被有意置空（而不是算失败）
     motion_names = motion_placeholder_names()
@@ -657,6 +701,8 @@ def run_stage2(days: list[str] | None = None, fovs: list[str] | None = None) -> 
         row["n_shape_features_reduced"] = len(names_reduced)
         row["n_motion_placeholder"] = len(motion_names)
         row["n_features_total"] = len(names)
+        # --log-area 的记账：这一轮特征集里有哪些"本项目扩展列"（空列表 = 论文精确口径）
+        row["added_log_columns"] = added_log_columns
         # 全视野汇总值（ECT 降维只在拼接后拟合一次，所以这个计数天然是全局的，不是逐视野的）
         row["n_nonfinite_ect_filled"] = n_ect_filled
     (out_root / _QC_FILE).write_text(json.dumps(qc, ensure_ascii=False, indent=2), encoding="utf-8")

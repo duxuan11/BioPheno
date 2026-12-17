@@ -99,7 +99,8 @@ _TRACKS_COLUMNS: tuple[str, ...] = ("track_id", "fov", "frame_idx")
 # `cluster_labels.csv` 里报告会读的列（F6b 的读数：每簇的 day 组成，Spec §11-Q1 的证据）。
 _CLUSTER_LABELS_COLUMNS: tuple[str, ...] = ("cluster", "day", "fov")
 
-# 图索引：文件名 → (对应论文哪张图, 这张图在本地数据上是什么)。顺序 = 出图顺序（静态 F1→F6b、时间 F7→F11）。
+# 图索引：文件名 → (对应论文哪张图, 这张图在本地数据上是什么)。
+# 顺序 = 出图顺序（静态 F1→F6b、F12→F31、条件变体，时间 F7→F11）。
 _FIGURE_INDEX: tuple[tuple[str, str, str], ...] = (
     (
         "F1_umap_clusters_patches.png",
@@ -137,6 +138,99 @@ _FIGURE_INDEX: tuple[tuple[str, str, str], ...] = (
         "每簇的 day 组成堆叠条：一眼看出景观是否主要由天数/大小驱动",
     ),
     (
+        "F12_log_area_histograms.png",
+        "论文无对应图（新增诊断图）",
+        "log(area) 直方图矩阵（行=孔位/视野、列按 day 顺序排列）",
+    ),
+    (
+        "F13_eccentricity_histograms.png",
+        "论文无对应图（新增诊断图）",
+        "eccentricity 直方图矩阵（行=孔位/视野、列按 day 顺序排列）",
+    ),
+    (
+        "F14_intensity_histograms.png",
+        "论文无对应图（新增诊断图）",
+        "intensity 直方图矩阵（行=孔位/视野、列按 day 顺序排列）",
+    ),
+    (
+        "F15_umap_log_area.png",
+        "论文无对应图（新增诊断图）",
+        "UMAP 按每实例 log(area) 连续着色",
+    ),
+    (
+        "F16_umap_eccentricity.png",
+        "论文无对应图（新增诊断图）",
+        "UMAP 按每实例 eccentricity 连续着色",
+    ),
+    (
+        "F17_umap_intensity.png",
+        "论文无对应图（新增诊断图）",
+        "UMAP 按每实例 intensity 连续着色",
+    ),
+    (
+        "F18_spatial_clusters_day_fov.png",
+        "论文无对应图（新增空间诊断图）",
+        "按 day × 孔位将实例质心回投到原图坐标系，并按表型簇着色",
+    ),
+    (
+        "F19_spatial_log_area_day_fov.png",
+        "论文无对应图（新增空间诊断图）",
+        "按 day × 孔位将实例质心回投到原图坐标系，并按 log(area) 着色",
+    ),
+    (
+        "F20_day0_relative_change_heatmap.png",
+        "论文无对应图（新增纵向诊断图）",
+        "各孔位相对自身 day0 的 log_area/eccentricity/intensity 变化热图",
+    ),
+    (
+        "F21_umap_fov_centroid_trajectories.png",
+        "论文无对应图（新增纵向诊断图）",
+        "各孔位 UMAP 质心随真实 day 的轨迹，点大小表示实例数",
+    ),
+    (
+        "F22_cluster_feature_heatmap.png",
+        "论文无对应图（新增可解释性图）",
+        "表型簇 × 原始可解释特征热图（颜色按列标准化、数字保留原始量纲）",
+    ),
+    ("F23_ecdf_log_area.png", "论文无对应图（新增分布诊断图）", "log(area) 按 FOV/day 的 ECDF"),
+    ("F24_ecdf_eccentricity.png", "论文无对应图（新增分布诊断图）", "eccentricity 按 FOV/day 的 ECDF"),
+    ("F25_ecdf_intensity.png", "论文无对应图（新增分布诊断图）", "intensity 按 FOV/day 的 ECDF"),
+    ("F26_raincloud_log_area.png", "论文无对应图（新增分布诊断图）", "log(area) Raincloud 分布"),
+    ("F27_raincloud_eccentricity.png", "论文无对应图（新增分布诊断图）", "eccentricity Raincloud 分布"),
+    ("F28_raincloud_intensity.png", "论文无对应图（新增分布诊断图）", "intensity Raincloud 分布"),
+    (
+        "F29_cluster_proportion_consistency.png",
+        "论文无对应图（新增纵向诊断图）",
+        "各簇占比的孔位一致性、跨 FOV 中位数与 IQR",
+    ),
+    ("F30_k_selection_diagnostics.png", "论文无对应图（聚类 QC 图）", "K 扫描指标与最终选中 K"),
+    ("F31_qc_overview.png", "论文无对应图（综合 QC 图）", "Stage1–6 的 day × FOV 质量指标总览"),
+    (
+        "F1_umap_clusters_patches_no-small.png",
+        "论文无对应图（F1 的显示层变体）",
+        "F1 的剔除小实例版：散点只画 is_small=False 的实例，嵌入与统计口径不变（条件生成）",
+    ),
+    (
+        "F2_umap_by_day_fov_no-small.png",
+        "论文无对应图（F2 的显示层变体）",
+        "F2 的剔除小实例版：同一景观按 day/fov 着色，散点只画非小实例（条件生成）",
+    ),
+    (
+        "F1_umap_clusters_patches_by_eccentricity.png",
+        "论文无对应图（F1 的显示层变体）",
+        "F1 按每簇 eccentricity 均值重编号（仅当当前 cluster_order 不是 eccentricity 时生成）",
+    ),
+    (
+        "F1_umap_clusters_patches_by_log_area.png",
+        "论文无对应图（F1 的显示层变体）",
+        "F1 按每簇 log(area) 均值重编号（仅当当前 cluster_order 不是 log_area 时生成）",
+    ),
+    (
+        "F1_umap_clusters_patches_by_intensity.png",
+        "论文无对应图（F1 的显示层变体）",
+        "F1 按每簇 intensity 均值重编号（仅当当前 cluster_order 不是 intensity 时生成）",
+    ),
+    (
         "F7_stacked_cluster_proportions.png",
         "论文 Fig. 3c iii（各簇占比随时间）",
         "每个视野一个面板 + 按实例数加权的合并面板的簇占比堆叠条（{n_days} 个离散采样点）",
@@ -166,6 +260,20 @@ _FIGURE_INDEX: tuple[tuple[str, str, str], ...] = (
         "论文无对应图（QC 图）",
         "每个 (视野, 帧对) 的 one_to_one / merge / split 事件与两侧未匹配数",
     ),
+)
+
+# 条件生成的显示层变体（重写一份清单而不是 import figures：报告不该为了几个文件名背上 matplotlib；
+# 口径与 `biopheno.figures._FigureDoc.conditional` 一致——上面 F14 之后那 5 条变体条目就是全部成员，
+# 两边的一致性由条目本身一对一写死来保证）。目录里没有这些图**不算缺失**：
+# 当前排序键已覆盖某指标，或 Stage1 没落 is_small 列时都是预期状态。
+_CONDITIONAL_FIGURES: frozenset[str] = frozenset(
+    {
+        "F1_umap_clusters_patches_no-small.png",
+        "F2_umap_by_day_fov_no-small.png",
+        "F1_umap_clusters_patches_by_eccentricity.png",
+        "F1_umap_clusters_patches_by_log_area.png",
+        "F1_umap_clusters_patches_by_intensity.png",
+    }
 )
 
 
@@ -554,6 +662,11 @@ def _section_features(stage2_qc: dict, feature_names: list, stage3_qc: dict) -> 
         for name in feature_names
         if str(name) not in dropped_names and any(key in str(name).lower() for key in _SIZE_FEATURE_KEYWORDS)
     ]
+    # --log-area 的扩展列记账：本轮特征集是否含本项目追加的 log 列、它们在 Stage3 的去留
+    # （stage2_qc 逐视野记 added_log_columns；存活 = 不在任何剔除清单里）
+    added_log = sorted({str(name) for entry in entries for name in entry.get("added_log_columns", [])})
+    log_kept = [name for name in added_log if name not in dropped_names]
+    log_dropped = [name for name in added_log if name in dropped_names]
     if any(str(name) in ("area", "convex_area") for name in dropped_high_variance):
         consequence = (
             f"- **后果（读者最容易误读的一条）**：按论文的 σ={sigma} 高方差剔除规则，`area` / `convex_area` 在"
@@ -577,6 +690,16 @@ def _section_features(stage2_qc: dict, feature_names: list, stage3_qc: dict) -> 
             f"- motion 家族**有意置空**：本地数据每 2–3 天才有一帧，帧间光流没有物理意义，所以不计算、"
             f"保留 {motion} 个同名 NaN 列（而不是填 0，避免“零位移”被误读成“静止”）。这 {motion} 列在预处理"
             "的 NaN 方差那一步整体剔除，所以不进 UMAP。"
+        ),
+        *(
+            [
+                f"- **本项目扩展列（--log-area 已启用）**：追加了 {'、'.join(added_log)}"
+                "（log(面积) 类特征，非论文特征集；Stage 3 按 shape / binary morphology 分组等权）。"
+                + (f"存活进入景观：{_name_list(log_kept)}。" if log_kept else "两列均未进入景观。")
+                + (f"被剔除：{_name_list(log_dropped)}（类别见下面的分类清单）。" if log_dropped else "")
+            ]
+            if added_log
+            else []
         ),
         (
             f"- Stage 3 预处理：输入 {stage3_qc.get('n_features_in')} 维 → 输出 "
@@ -645,20 +768,31 @@ def _section_umap(kmeans: dict, dominance: dict) -> list[str]:
     scaled = kmeans.get("scaled_inertia", {})
     param_text = "、".join(f"{key}={value}" for key, value in params.items())
     rows = [(k, _fmt(inertia.get(k)), _fmt(silhouette.get(k)), _fmt(scaled.get(k))) for k in ks]
-    ecc = kmeans.get("eccentricity_score", {})
+    # 新键 ordering_score；旧产物（键名迁移前）回落到 eccentricity_score，其语义本就是偏心率
+    ecc = kmeans.get("ordering_score") or kmeans.get("eccentricity_score", {})
+    order_feature = str(ecc.get("feature") or "moment_eccentricity")
+    order_direction = str(ecc.get("order") or "ascending")
+    direction_text = "降序" if order_direction == "descending" else "升序"
+    is_default_order = order_feature == "moment_eccentricity"
     cluster_sizes = kmeans.get("cluster_sizes", {})
     mono_native = ecc.get("monotone_native")
     mono_score = ecc.get("monotone_score")
     mono_preprocessed = ecc.get("monotone_preprocessed")
     # “预处理量纲不单调是预期的”只在该值**真的是 false** 时写：否则同一段里会既说单调又说不单调。
     numbering = (
-        f"- 编号单调性检查：score 来源 `{ecc.get('source', '—')}`（论文口径是**原生量纲**的偏心率），"
-        f"原生量纲单调：{_fmt(mono_native)}、score 量纲单调：{_fmt(mono_score)}、"
+        f"- 编号单调性检查：排序键 `{order_feature}`（{direction_text}），score 来源 `{ecc.get('source', '—')}`"
+        + ("（论文口径是**原生量纲**的偏心率）" if is_default_order else "（**自定义排序键**，非论文口径）")
+        + f"，原生量纲单调：{_fmt(mono_native)}、score 量纲单调：{_fmt(mono_score)}、"
         f"预处理量纲单调：{_fmt(mono_preprocessed)}；各簇平均 score：{ecc.get('mean_per_cluster_score', '—')}。"
     )
     if mono_preprocessed is False:
         numbering += "预处理量纲不单调是预期的（各簇分布宽度不同），它只进 QC，不参与编号。"
     numbering += "编号以原生量纲为准。"
+    if not is_default_order:
+        numbering += (
+            f"**可比性提醒**：排序键是 `{order_feature}`（非论文默认的 `moment_eccentricity`），"
+            "簇号含义与论文及历史运行不可比。"
+        )
     size_rows = [(f"簇 {label}", size) for label, size in sorted(cluster_sizes.items(), key=lambda kv: int(kv[0]))]
     lines = [
         "## 3. UMAP 景观与表型簇（K）",
@@ -689,7 +823,7 @@ def _section_umap(kmeans: dict, dominance: dict) -> list[str]:
             f"{max(silhouette, key=lambda key: silhouette[key]) if silhouette else '—'}）。"
         ),
         "",
-        "簇大小（1-based，按簇内平均 eccentricity 升序编号）：",
+        f"簇大小（1-based，按簇内平均 {order_feature} {direction_text}编号）：",
         "",
         *(_table(("簇", "实例数"), size_rows) if size_rows else ["（`kmeans_metrics.json` 没有 `cluster_sizes`）"]),
         "",
@@ -1137,23 +1271,39 @@ def _section_figures(root: Path, all_instances: pd.DataFrame, cluster_labels: pd
     n_days = int(all_instances["day"].nunique()) if len(all_instances) else 0
     rows = []
     n_missing = 0
+    n_deferred = 0
     for name, paper, purpose in _FIGURE_INDEX:
         present = (figdir / name).exists()
-        if not present:
+        if present:
+            status = "已生成"
+        elif name in _CONDITIONAL_FIGURES:
+            # 条件图没出是预期（当前排序键已覆盖该指标 / 没有 is_small 列），不算缺失、不提示重跑
+            n_deferred += 1
+            status = "未生成（条件未满足）"
+        else:
             n_missing += 1
-        rows.append((name, paper, purpose.format(n_fovs=n_fovs, n_days=n_days), "已生成" if present else "**缺失**"))
+            status = "**缺失**"
+        rows.append((name, paper, purpose.format(n_fovs=n_fovs, n_days=n_days), status))
     lines = [
         "## 7. 图索引（对应论文哪张图）",
         "",
-        f"图全部落在 `{figdir}`（600 dpi PNG），共 {len(_FIGURE_INDEX) - n_missing} / {len(_FIGURE_INDEX)} 张已生成"
+        f"图全部落在 `{figdir}`（600 dpi PNG），共 {len(_FIGURE_INDEX) - n_missing - n_deferred} / "
+        f"{len(_FIGURE_INDEX)} 张已生成"
+        + (
+            f"，{n_deferred} 张变体图未生成（条件未满足：当前 cluster_order 已覆盖该指标、Stage1 未落 is_small 列、"
+            "或已开启 --exclude-small（此时主图即过滤版），属预期）"
+            if n_deferred
+            else ""
+        )
         + (f"，**缺失 {n_missing} 张**（见下表“缺失”行，重跑对应阶段即可）" if n_missing else "。"),
         "",
         *_table(("图文件", "对应论文", "内容", "状态"), rows),
         "",
         *_small_instance_lines(all_instances, cluster_labels),
         (
-            "两处需要如实说明的对应关系：**F2 / F6b / F11 论文没有对应图**（分别是景观是否被天数/视野主导、"
-            "簇的 day 组成、以及匹配事件的 QC 图）；"
+            "需要如实说明的对应关系：**F2 / F6b / F11 / F12–F31 论文没有对应图**"
+            "（分别是景观是否被天数/视野主导、簇的 day 组成、匹配事件 QC、以及三个指标分布诊断图）；"
+            "**F5–F11 图底部带“已废弃”标注，仅保留历史兼容，不建议用于新增结论**；"
             + (
                 f"**F10a 只有 {n_fovs} 个视野**，{n_fovs} 个叶子的 dendrogram 本身信息量有限，"
                 "真正有信息量的是 F10b 的簇级版本（Spec §6-Stage6-5）。"

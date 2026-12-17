@@ -531,9 +531,18 @@ def test_render_temporal_updates_the_figure_readme(fake_temporal_dir, tmp_path):
     text = readme.read_text(encoding="utf-8")
     for name in _EXPECTED_FIGURES:  # 6 张时间图
         assert name in text
-    assert "已生成 **6 / 13**" in text
-    assert "缺失 7 张" in text
+    assert "已生成 **6 / 38**" in text
+    assert "缺失 27 张" in text
     assert not list(tmp_path.glob(".tmp-*"))
+
+
+def test_deprecated_footer_is_added_to_all_temporal_figures(fake_temporal_dir, tmp_path, monkeypatch):
+    """F7–F11 全部带“已废弃”页脚。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_temporal(fake_temporal_dir, outdir=tmp_path)
+    for name in _RENDER_ORDER:
+        figure = figures[_RENDER_ORDER.index(name)]
+        assert any("已废弃" in text.get_text() for text in figure.texts)
 
 
 def test_render_temporal_accepts_the_analysis_dir_itself(fake_temporal_dir, tmp_path):

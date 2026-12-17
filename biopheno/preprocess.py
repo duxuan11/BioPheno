@@ -26,8 +26,10 @@
   每个 group 在 set 内总方差相等、每个 set 总方差为 1；未识别的名字会落进 'other' set 并发警告。
 """
 
+import contextlib
 import json
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
 
@@ -49,6 +51,48 @@ _QC_FILE: str = "stage3_qc.json"
 
 # 曲率尺度归一依赖的那一列（上游硬编码按名取列）。
 _DIAMETER_NAME: str = "equivalent_diameter"
+
+# —— 本项目扩展列（--log-area，features._LOG_AREA_COLUMNS 追加）的分组口径 ——
+# SPOT 的 `sam_feature_groups` 按 SAM_FEATURE_GROUPS 的精确/前缀名字规则分组，不认识这些追加列
+# → 会落 'other' set：等权时**单列被拉到与整个 shape 家族同等的总方差**（超加权）并告警。
+# 分组应与源列相同：shape / binary morphology。
+_LOG_FEATURE_GROUPS: dict[str, tuple[str, str]] = {
+    "log_area": ("shape", "binary morphology"),
+    "log_convex_area": ("shape", "binary morphology"),
+}
+
+
+@contextlib.contextmanager
+def _sam_group_overrides(names) -> Iterator[None]:
+    """在等权与分组记账期间，把本项目追加的 log 列分进 shape 的 binary morphology 组。
+
+    不改 SPOT 源码（项目铁律），调用期间临时替换 `spot_prep.sam_feature_groups`
+    （`landscape._pandas3_elbow_compat` 的同款先例；`weight_sam_features` 内部对它恰好是
+    模块全局查找，替换能同时覆盖**等权**与我们自己的**记账**两处调用）。命中扩展列返回
+    `_LOG_FEATURE_GROUPS` 的既定 (set, group)，其余名字原样透传；`names` 里没有扩展列时
+    连包装都不装——默认（未启用 --log-area）运行零影响。
+    """
+    if not ({str(name) for name in names} & set(_LOG_FEATURE_GROUPS)):
+        yield
+        return
+    original = spot_prep.sam_feature_groups
+
+    def wrapped(feature_names, feature_sets=None):
+        """先透传原函数，再把扩展列的 (set, group) 改写成既定口径。"""
+        sets, groups = original(feature_names, feature_sets=feature_sets)
+        sets = np.asarray(sets, dtype=object).copy()
+        groups = np.asarray(groups, dtype=object).copy()
+        for index, name in enumerate(np.asarray(feature_names).astype(str)):
+            override = _LOG_FEATURE_GROUPS.get(name)
+            if override is not None:
+                sets[index], groups[index] = override
+        return sets, groups
+
+    spot_prep.sam_feature_groups = wrapped
+    try:
+        yield
+    finally:
+        spot_prep.sam_feature_groups = original
 
 # 剔除记账按"原因"分成**互斥**类别：每类都记名字，并集恰好等于被剔除的全部列。
 # 不按"哪一步删了什么"再累加一遍（那会双计：全 NaN 列既属于"NaN 方差"又属于"非有限"），
@@ -268,9 +312,13 @@ def preprocess(X: np.ndarray, names: list[str]) -> tuple[np.ndarray, list[str], 
 
     # —— 第 7 步：SAM 特征族 / 特征集等权 ——
     # 上游只返回矩阵；名字不变，所以 kept_names 直接用第 6 步的 names。
-    X = spot_prep.weight_sam_features(np.asarray(X, dtype=np.float64), names, group_weighting=True, set_weighting=True)
-
-    sets, groups = spot_prep.sam_feature_groups(names)
+    # 等权与记账都在 _sam_group_overrides 里跑：--log-area 追加的列按 shape/binary morphology
+    # 分组（而不是落 'other' 被超加权）；没有这些列时该上下文管理器是纯透传。
+    with _sam_group_overrides(names):
+        X = spot_prep.weight_sam_features(
+            np.asarray(X, dtype=np.float64), names, group_weighting=True, set_weighting=True
+        )
+        sets, groups = spot_prep.sam_feature_groups(names)
     info["feature_sets"] = {s: int((sets == s).sum()) for s in dict.fromkeys(sets)}
     info["feature_groups"] = {g: int((groups == g).sum()) for g in dict.fromkeys(groups)}
     info["n_other_set_features"] = int((sets == "other").sum())

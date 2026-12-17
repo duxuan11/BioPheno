@@ -9,6 +9,8 @@
 约定（发现规则）：
 - 原图与掩码按**同名 stem** 配对（扩展名各自独立，`.png/.tif/.tiff/...` 都收）；
   掩码额外容忍 `_mask` / `_masks` / `_seg` / `_segmentation` / `_label` / `_labels` 后缀。
+- 若 `images/` 与 `masks/` 目录下都没有 `day0/day3/...` 子目录，额外尝试
+  `{名称}_{天数}_{编号}` 与 `{名称}-{天数}-{编号}` 两种命名规则（如 `142T_day0_B2` ↔ `142T-day0-B2`）。
 - 文件名里必须有一个 day 记号：`day0`、`D3`、`day_5`、`day-5`（大小写不敏感，需落在分隔符边界上）。
   记号以外剩下的部分就是视野名（`A1_day0` → FOV `A1`，`day0_A1` → FOV `A1`）。
 - 天数按**数字**排序（不是字符串：`day10` 要排在 `day3` 之后），再压成连续帧号 0..N-1。
@@ -37,6 +39,12 @@ MASK_STEM_SUFFIXES: tuple[str, ...] = ("_mask", "_masks", "_seg", "_segmentation
 # day 记号：必须落在字符串边界或分隔符上，避免把 `A1d3` 这种视野名误当天数。
 # 例：`A1_day0` → ("day0", 0)；`day0_A1` → ("day0", 0)；`plate-D3` → ("D3", 3)。
 _DAY_TOKEN = re.compile(r"(?i)(?:^|[_\-.\s])(day|d)[_\-]?(\d+)(?=$|[_\-.\s])")
+
+# 备用配对模式：{名称}_{天数}_{编号} / {名称}-{天数}-{编号}（分隔符可混用）。
+_TRIPLE_TOKEN = re.compile(r"(?i)^(?P<name>.+?)[_-](?P<day>(?:day|d)[_-]?\d+)[_-](?P<slot>.+)$")
+
+# day 子目录名（day0/day3/...）；用于判定是否启用“扁平命名”的备用配对。
+_DAY_DIR = re.compile(r"(?i)^day\d+$")
 
 # 目录名/文件名两侧的分隔符，剥掉后再当视野名用。
 _SEPARATORS = "_-.\t "
@@ -145,6 +153,42 @@ def _find_mask(index: dict[str, Path], stem: str) -> Path | None:
     return None
 
 
+def _has_day_subdirs(directory: Path) -> bool:
+    """目录下是否有 day 子目录（day0/day3/...，大小写不敏感）。"""
+    return any(path.is_dir() and _DAY_DIR.match(path.name) for path in Path(directory).iterdir())
+
+
+def _triple_key(stem: str) -> tuple[str, str, str] | None:
+    """解析 {名称}_{天数}_{编号} / {名称}-{天数}-{编号} 的归一化键。"""
+    match = _TRIPLE_TOKEN.match(stem)
+    if match is None:
+        return None
+    day_match = re.match(r"(?i)^(?:day|d)[_-]?(\d+)$", match.group("day"))
+    if day_match is None:
+        return None
+    name = match.group("name").strip(_SEPARATORS).lower()
+    slot = match.group("slot").strip(_SEPARATORS).lower()
+    if not name or not slot:
+        return None
+    return name, f"day{int(day_match.group(1))}", slot
+
+
+def _triple_mask_index(index: dict[str, Path]) -> dict[tuple[str, str, str], Path]:
+    """构建备用配对键索引；同一键映射到多张掩码时直接报错。"""
+    lookup: dict[tuple[str, str, str], Path] = {}
+    for stem, path in index.items():
+        key = _triple_key(stem)
+        if key is None:
+            continue
+        if key in lookup:
+            raise ValueError(
+                f"掩码目录里 {lookup[key].name} 与 {path.name} 都符合 {{名称}}_{{天数}}_{{编号}} 规则并映射到同一键："
+                "无法唯一配对，请删掉重复文件或改名"
+            )
+        lookup[key] = path
+    return lookup
+
+
 def discover(images_dir: Path, masks_dir: Path) -> Dataset:
     """扫两个目录、按 stem 配对，返回按 (真实天数, 视野名) 排好序的 `Dataset`。
 
@@ -154,6 +198,8 @@ def discover(images_dir: Path, masks_dir: Path) -> Dataset:
     masks_dir = Path(masks_dir)
     image_paths = _list_images(images_dir, IMAGE_EXTS, "原图")
     mask_index = _mask_index(masks_dir)
+    fallback_match = not _has_day_subdirs(images_dir) and not _has_day_subdirs(masks_dir)
+    triple_index = _triple_mask_index(mask_index) if fallback_match else {}
 
     frames: list[Frame] = []
     missing: list[str] = []
@@ -162,6 +208,10 @@ def discover(images_dir: Path, masks_dir: Path) -> Dataset:
     for image_path in image_paths:
         fov, day, day_number = parse_stem(image_path.stem)
         mask_path = _find_mask(mask_index, image_path.stem)
+        if mask_path is None and fallback_match:
+            key = _triple_key(image_path.stem)
+            if key is not None:
+                mask_path = triple_index.get(key)
         if mask_path is None:
             missing.append(image_path.name)
             continue
@@ -181,7 +231,8 @@ def discover(images_dir: Path, masks_dir: Path) -> Dataset:
         raise FileNotFoundError(
             f"{len(missing)} 张原图在掩码目录 {masks_dir} 里找不到同名掩码：{'、'.join(missing[:8])}"
             f"{'…' if len(missing) > 8 else ''}。掩码目录里前几个文件：{'、'.join(available)}"
-            "（配对规则：同名 stem；掩码可带 _mask/_seg 等后缀）"
+            "（配对规则：同名 stem；掩码可带 _mask/_seg 等后缀；若两侧都没有 day 子目录，"
+            "还会尝试 {名称}_{天数}_{编号} / {名称}-{天数}-{编号}）"
         )
 
     frames.sort(key=lambda frame: (frame.day_number, frame.fov))

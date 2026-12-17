@@ -38,6 +38,7 @@ _CHILD_CONFIG_KEYS: tuple[str, ...] = (
     "IMAGE_DIR",
     "MASK_DIR",
     "ALIGN_MAX_SHIFT_PX",
+    "SKIP_MASK_ALIGNMENT",
     "DAYS",
     "FOVS",
     "TIME_HOURS",

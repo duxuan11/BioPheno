@@ -403,7 +403,11 @@ def build_catalog(
         labels = _read_labels(day, fov)
 
     luma = _to_luma(image)
-    labels, offset = align_mask_to_image(luma, labels, cfg.ALIGN_MAX_SHIFT_PX)
+    if bool(getattr(cfg, "SKIP_MASK_ALIGNMENT", False)):
+        # 显式跳过对齐：仅在已确认原图与掩码天然对齐的数据上使用（见 config.SKIP_MASK_ALIGNMENT）。
+        offset = (0, 0)
+    else:
+        labels, offset = align_mask_to_image(luma, labels, cfg.ALIGN_MAX_SHIFT_PX)
     contours, discarded = extract_contours(labels, cfg.N_CONTOUR_POINTS)
     patches = crop_patches(luma, contours, cfg.PATCH_PAD_PX, cfg.PATCH_SIZE)
 
@@ -459,6 +463,7 @@ def build_catalog(
         "patches": patches,
         # 对齐偏移 (dy, dx)：run_stage1 用它做 ALIGN_MAX_SHIFT_PX 的风险检查（Spec §9 风险表）
         "align_offset": (int(offset[0]), int(offset[1])),
+        "alignment_skipped": bool(getattr(cfg, "SKIP_MASK_ALIGNMENT", False)),
     }
 
 
@@ -527,7 +532,9 @@ def _stage1_frame(day: str, fov: str) -> dict:
     """
     catalog = build_catalog(day, fov)
     dy, dx = catalog["align_offset"]
-    _check_align_offset(day, fov, dy, dx)
+    alignment_skipped = bool(catalog.get("alignment_skipped", False))
+    if not alignment_skipped:
+        _check_align_offset(day, fov, dy, dx)
     save_catalog(catalog, Path(cfg.OUTPUT_ROOT) / _INSTANCES_SUBDIR / day / fov)
     meta = catalog["meta"]
     # 只打标不删：没有可用轮廓的标签仍在 meta 里，这里只数数，不假设 contours/patches 有条目
@@ -540,11 +547,13 @@ def _stage1_frame(day: str, fov: str) -> dict:
         "n_instances": len(meta),
         "align_dy": int(dy),
         "align_dx": int(dx),
+        "alignment_skipped": alignment_skipped,
         "n_labels_discarded_contours": n_discarded,
         "n_is_small": n_small,
         # 日志行由子进程带回、父进程按顺序打，所以并行时逐阶段日志的行序也不变
         "line": (
-            f"[{day}/{fov}] 实例 {len(meta)} 个，对齐偏移 (dy={dy}, dx={dx})，"
+            f"[{day}/{fov}] 实例 {len(meta)} 个，对齐偏移 (dy={dy}, dx={dx})"
+            f"{'（已跳过对齐搜索）' if alignment_skipped else ''}，"
             f"丢弃轮廓的标签 {n_discarded} 个，小实例 {n_small} 个"
         ),
     }
@@ -561,8 +570,8 @@ def run_stage1(days: list[str] | None = None, fovs: list[str] | None = None) -> 
     - `output/instances/all_instances.csv`：全部视野的 meta 拼接（下游 Stage 2/5/6 的入口）
     - `output/instances/stage1_qc.json`：每个视野的实例数、对齐偏移、丢弃轮廓标签数、小实例数
 
-    风险兜底：对齐偏移**摸到或超过** `cfg.ALIGN_MAX_SHIFT_PX` 时直接报错停下（Spec §9 风险表：
-    需人工确认），而不是带着错位的掩码往下跑。
+    风险兜底：当 `cfg.SKIP_MASK_ALIGNMENT=False` 时，对齐偏移**摸到或超过** `cfg.ALIGN_MAX_SHIFT_PX`
+    直接报错停下（Spec §9 风险表：需人工确认），而不是带着错位的掩码往下跑。
 
     并行：各 (day, fov) 完全独立，所以用 `parallel.map_frames` 按视野并跑（`cfg.PARALLEL_JOBS`；
     `1` = 顺序）。每个子进程只写自己的 `<day>/<fov>/` 目录，汇总表与 QC 仍由父进程按声明顺序拼，
@@ -589,7 +598,7 @@ def run_stage1(days: list[str] | None = None, fovs: list[str] | None = None) -> 
         (out_root / stale_name).unlink(missing_ok=True)
 
     metas: list[pd.DataFrame] = []
-    qc: dict[str, dict[str, int]] = {}
+    qc: dict[str, dict[str, int | bool]] = {}
     for result in parallel.map_frames(_stage1_frame, frames):
         print(result["line"])
         metas.append(result["meta"])
@@ -597,6 +606,7 @@ def run_stage1(days: list[str] | None = None, fovs: list[str] | None = None) -> 
             "n_instances": result["n_instances"],
             "align_dy": result["align_dy"],
             "align_dx": result["align_dx"],
+            "alignment_skipped": result["alignment_skipped"],
             "n_labels_discarded_contours": result["n_labels_discarded_contours"],
             "n_is_small": result["n_is_small"],
         }

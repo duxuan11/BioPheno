@@ -56,6 +56,11 @@ SMALL_AREA_FLAG_PX: int = 200
 # 掩码与原图尺寸不一致时，±该像素范围内搜索平移做兜底对齐（Spec §6-Stage1-1）。
 ALIGN_MAX_SHIFT_PX: int = 8
 
+# 是否跳过 Stage 1 的掩码对齐搜索与边界风险拦截。
+# False（默认）= 维持现有口径：搜索最优平移并在撞到 ±ALIGN_MAX_SHIFT_PX 边界时报错停下；
+# True = 直接使用原始掩码（align_offset 记 0,0，且不做边界拦截），仅用于已确认原图与掩码天然对齐的数据。
+SKIP_MASK_ALIGNMENT: bool = True
+
 # 全局随机种子：UMAP、k-means、模块 bootstrap 全部用它，保证图可离线复现。
 RANDOM_STATE: int = 0
 
@@ -71,6 +76,17 @@ UMAP_PARAMS: dict = {
 # k-means 的 K 搜索范围（肘部法），论文 Stage3 在 2–12 之间扫描。注意 SPOT 内部是
 # `range(k_range[0], k_range[1])`（**不含上界**），所以 (2, 12) 实际只扫 2–11。
 KMEANS_K_RANGE: tuple[int, int] = (2, 12)
+
+# Stage5 给表型簇编号 1..K 的排序键（按簇内平均该特征排序）。默认 moment_eccentricity =
+# 论文 Fig.2/3/4 口径（"increasing mean eccentricity"）。可用 run_all 的 --cluster-order 换成
+# all_features.csv 里的任意单列（motion 类会被拒绝——本项目 Stage2 有意跳过 motion，无取值）。
+# 换键只重编号，不改 UMAP/聚类/统计；但换了簇号含义就变，与论文及历史运行不可比。
+# 常用候选（solidity / extent / log_area / mean_intensity …）与选键建议见 README 的
+# 「--cluster-order 排序键怎么选」小节。
+CLUSTER_ORDER_FEATURE: str = "moment_eccentricity"
+
+# 排序方向：False = 升序（1 = 该特征簇内均值最小，论文口径）；True = 降序（1 = 最大）。
+CLUSTER_ORDER_DESCENDING: bool = False
 
 # remove_high_variance_features 的阈值（以 sigma 为单位），论文用 2 而不是 3。
 VARIANCE_THRESHOLD_SIGMA: float = 2.0

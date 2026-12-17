@@ -51,9 +51,31 @@ _RENDER_ORDER: tuple[str, ...] = (
     "F5_sam_modules.png",
     "F6_cluster_feature_bars.png",
     "F6b_cluster_day_composition.png",
+    "F12_log_area_histograms.png",
+    "F13_eccentricity_histograms.png",
+    "F14_intensity_histograms.png",
+    "F15_umap_log_area.png",
+    "F16_umap_eccentricity.png",
+    "F17_umap_intensity.png",
+    "F18_spatial_clusters_day_fov.png",
+    "F19_spatial_log_area_day_fov.png",
+    "F20_day0_relative_change_heatmap.png",
+    "F21_umap_fov_centroid_trajectories.png",
+    "F22_cluster_feature_heatmap.png",
+    "F23_ecdf_log_area.png",
+    "F24_ecdf_eccentricity.png",
+    "F25_ecdf_intensity.png",
+    "F26_raincloud_log_area.png",
+    "F27_raincloud_eccentricity.png",
+    "F28_raincloud_intensity.png",
+    "F29_cluster_proportion_consistency.png",
+    "F30_k_selection_diagnostics.png",
+    "F31_qc_overview.png",
+    "F1_umap_clusters_patches_by_log_area.png",
+    "F1_umap_clusters_patches_by_intensity.png",
 )
 
-# 任务说明里点名的 7 张图（集合相等，多一张少一张都算违约）。
+# 默认偏心率排序：27 张主图 + 另外两种标准指标视图。
 _EXPECTED_FIGURES: set[str] = {
     "F1_umap_clusters_patches.png",
     "F2_umap_by_day_fov.png",
@@ -62,6 +84,28 @@ _EXPECTED_FIGURES: set[str] = {
     "F5_sam_modules.png",
     "F6_cluster_feature_bars.png",
     "F6b_cluster_day_composition.png",
+    "F12_log_area_histograms.png",
+    "F13_eccentricity_histograms.png",
+    "F14_intensity_histograms.png",
+    "F15_umap_log_area.png",
+    "F16_umap_eccentricity.png",
+    "F17_umap_intensity.png",
+    "F18_spatial_clusters_day_fov.png",
+    "F19_spatial_log_area_day_fov.png",
+    "F20_day0_relative_change_heatmap.png",
+    "F21_umap_fov_centroid_trajectories.png",
+    "F22_cluster_feature_heatmap.png",
+    "F23_ecdf_log_area.png",
+    "F24_ecdf_eccentricity.png",
+    "F25_ecdf_intensity.png",
+    "F26_raincloud_log_area.png",
+    "F27_raincloud_eccentricity.png",
+    "F28_raincloud_intensity.png",
+    "F29_cluster_proportion_consistency.png",
+    "F30_k_selection_diagnostics.png",
+    "F31_qc_overview.png",
+    "F1_umap_clusters_patches_by_log_area.png",
+    "F1_umap_clusters_patches_by_intensity.png",
 }
 
 # 三个 (day, fov) 组合，每个 4 个实例 = 12 行；簇号在每个视野里都出现，F6b 的 day 组成才有信息量。
@@ -185,6 +229,7 @@ def _write_analysis(root, rows) -> None:
         {
             "instance_uid": uids,
             "area": [row["area_px"] * 1.0 for row in rows],
+            "log_area": [float(np.log(row["area_px"])) for row in rows],
             "eccentricity": [0.2 + 0.15 * row["cluster"] for row in rows],
             "intensity": [180.0 - 10.0 * row["cluster"] for row in rows],
             "speed": np.full(len(rows), np.nan),
@@ -204,6 +249,26 @@ def _write_analysis(root, rows) -> None:
         "cluster_mapping": {"0": 1, "1": 2, "2": 3},
     }
     (outdir / "kmeans_metrics.json").write_text(json.dumps(metrics, ensure_ascii=False), encoding="utf-8")
+    pd.DataFrame(
+        {
+            "instance_uid": uids,
+            "spot_uid": uids,
+            "track_id": np.arange(len(uids), dtype=np.int64),
+            "fov": [row["fov"] for row in rows],
+            "frame_idx": [row["frame_idx"] for row in rows],
+            "day": [row["day"] for row in rows],
+        }
+    ).to_csv(outdir / "tracks.csv", index=False)
+    (outdir / "match_qc.json").write_text(
+        json.dumps(
+            {
+                "config": {"frame_axis": {"day0": 0, "day3": 1, "day5": 2}},
+                "fovs": {fov: {"pairs": {}} for fov in ("A1", "A2", "A3")},
+                "totals": {},
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def _write_modules(root) -> None:
@@ -275,6 +340,25 @@ def _write_preprocessed(root) -> None:
     (outdir / "keep_features.json").write_text(json.dumps(list(_FEATURE_NAMES)), encoding="utf-8")
 
 
+def _write_features(root, rows) -> None:
+    outdir = root / "features"
+    outdir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "instance_uid": [row["instance_uid"] for row in rows],
+            "area": [row["area_px"] for row in rows],
+            "log_area": [np.log(row["area_px"]) for row in rows],
+            "moment_eccentricity": [0.2 + 0.15 * row["cluster"] for row in rows],
+            "mean_intensity": [180.0 - 10.0 * row["cluster"] for row in rows],
+            "solidity": [0.75 + 0.05 * row["cluster"] for row in rows],
+            "extent": [0.5 + 0.04 * row["cluster"] for row in rows],
+            "perimeter": [25.0 + 3.0 * row["label"] for row in rows],
+            "major_minor_axis_ratio": [1.0 + 0.3 * row["cluster"] for row in rows],
+            "stddev_intensity": [10.0 + row["cluster"] for row in rows],
+        }
+    ).to_csv(outdir / "all_features.csv", index=False)
+
+
 def _build_fake_tree(root) -> None:
     """造出与真实 `output/` 同构的最小目录树。"""
     rows = _instances()
@@ -300,6 +384,7 @@ def _build_fake_tree(root) -> None:
     pd.DataFrame(rows)[meta_columns].to_csv(root / "instances" / "all_instances.csv", index=False)
     _write_patches(root, rows)
     _write_analysis(root, rows)
+    _write_features(root, rows)
     _write_modules(root)
     _write_preprocessed(root)
 
@@ -338,8 +423,8 @@ def _images(figure) -> list[np.ndarray]:
     return [np.asarray(image.get_array()) for axis in figure.axes for image in axis.images]
 
 
-def test_render_static_writes_seven_figures(fake_analysis_dir, tmp_path):
-    """守口径：必须正好产出 F1–F6b 这 7 个文件名，且每张都不是空壳。"""
+def test_render_static_writes_expected_figures(fake_analysis_dir, tmp_path):
+    """默认必须正好产出 27 张主图和两个非重复指标视图，且每张都不是空壳。"""
     paths = figs.render_static(fake_analysis_dir, outdir=tmp_path)
     names = {p.name for p in paths}
     assert names == _EXPECTED_FIGURES
@@ -347,8 +432,16 @@ def test_render_static_writes_seven_figures(fake_analysis_dir, tmp_path):
     assert all(p.stat().st_size > 1000 for p in paths)
 
 
+def test_load_inputs_accepts_tracks_with_existing_day_column(fake_analysis_dir):
+    """真实 tracks.csv 已带 day；静态输入不因 merge 产生 day_x/day_y。"""
+    inputs = figs._load_inputs(fake_analysis_dir)
+    assert "day" in inputs.tracks.columns
+    assert "day_x" not in inputs.tracks.columns
+    assert "day_y" not in inputs.tracks.columns
+
+
 def test_render_static_tolerates_single_cluster(fake_analysis_dir, tmp_path):
-    """守边界：退化路径（所有实例归 1 簇）也必须出满 7 张图，不许 IndexError。"""
+    """守边界：退化路径（所有实例归 1 簇）也必须出满 12 张图，不许 IndexError。"""
     # 只有一个簇时不应 IndexError（Review Focus #5）
     paths = figs.render_static(fake_analysis_dir, outdir=tmp_path, force_single_cluster=True)
     assert {p.name for p in paths} == _EXPECTED_FIGURES
@@ -604,6 +697,235 @@ def test_f6b_day_fractions_sum_to_one(fake_analysis_dir, tmp_path, monkeypatch):
     assert all(abs(total - 1.0) < 1e-9 for total in totals.values())
 
 
+def test_deprecated_footer_is_added_only_to_legacy_static_figures(fake_analysis_dir, tmp_path, monkeypatch):
+    """F5/F6/F6b 带“已废弃”页脚，新增 F12/F13/F14 不带。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    legacy = ("F5_sam_modules.png", "F6_cluster_feature_bars.png", "F6b_cluster_day_composition.png")
+    for name in legacy:
+        figure = figures[_RENDER_ORDER.index(name)]
+        assert any("已废弃" in text.get_text() for text in figure.texts)
+    for name in ("F12_log_area_histograms.png", "F13_eccentricity_histograms.png", "F14_intensity_histograms.png"):
+        figure = figures[_RENDER_ORDER.index(name)]
+        assert not any("已废弃" in text.get_text() for text in figure.texts)
+
+
+def test_metric_histograms_put_fovs_in_rows_and_days_in_columns(fake_analysis_dir, tmp_path, monkeypatch):
+    """F12–F14 按孔位分行、按数值 day 顺序分列，且所有面板共享坐标范围。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+
+    for name in ("F12_log_area_histograms.png", "F13_eccentricity_histograms.png", "F14_intensity_histograms.png"):
+        figure = figures[_RENDER_ORDER.index(name)]
+        assert len(figure.axes) == 9
+        assert [figure.axes[index].get_title().split(" · ")[0] for index in range(3)] == [
+            "day0",
+            "day3",
+            "day5",
+        ]
+        assert [figure.axes[index * 3].get_ylabel().splitlines()[0] for index in range(3)] == [
+            "A1",
+            "A2",
+            "A3",
+        ]
+        assert len({axis.get_xlim() for axis in figure.axes}) == 1
+        assert len({axis.get_ylim() for axis in figure.axes}) == 1
+        for axis in figure.axes:
+            patches = axis.patches
+            if len(patches) >= 2:
+                bin_width = float(patches[1].get_x() - patches[0].get_x())
+                assert all(
+                    abs(float(patch.get_width()) - bin_width * 0.5) < 1e-12
+                    for patch in patches
+                )
+
+
+def test_umap_metric_figures_share_landscape_coordinates(fake_analysis_dir, tmp_path, monkeypatch):
+    """F15–F17 使用连续色标，并且都保持 F1 的 UMAP 正方形坐标范围。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    f1 = figures[_RENDER_ORDER.index("F1_umap_clusters_patches.png")].axes[0]
+    expected = (f1.get_xlim(), f1.get_ylim())
+    for name in ("F15_umap_log_area.png", "F16_umap_eccentricity.png", "F17_umap_intensity.png"):
+        figure = figures[_RENDER_ORDER.index(name)]
+        axis = figure.axes[0]
+        assert (axis.get_xlim(), axis.get_ylim()) == pytest.approx(expected)
+        assert axis.collections
+        assert axis.collections[0].get_array().size == len(_instances())
+
+
+def test_spatial_figures_cover_day_fov_grid(fake_analysis_dir, tmp_path, monkeypatch):
+    """F18/F19 的每个 day × fov 面板都使用 Stage1 的空间质心。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    for name in ("F18_spatial_clusters_day_fov.png", "F19_spatial_log_area_day_fov.png"):
+        figure = figures[_RENDER_ORDER.index(name)]
+        assert len(figure.axes) == 9
+        assert all(axis.collections for axis in figure.axes)
+        assert all(axis.yaxis_inverted() for axis in figure.axes)
+
+
+def test_day0_heatmap_and_feature_heatmap_are_generated(fake_analysis_dir, tmp_path, monkeypatch):
+    """F20 使用自身 day0 基线，F22 颜色使用簇×原始特征矩阵。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    heatmap = figures[_RENDER_ORDER.index("F20_day0_relative_change_heatmap.png")].axes[0]
+    assert len(heatmap.images) == 1
+    assert heatmap.images[0].get_array().shape == (3, 6)
+    feature_heatmap = figures[_RENDER_ORDER.index("F22_cluster_feature_heatmap.png")].axes[0]
+    assert len(feature_heatmap.images) == 1
+    assert feature_heatmap.images[0].get_array().shape == (3, 9)
+
+
+def test_ecdf_and_raincloud_figures_are_generated(fake_analysis_dir, tmp_path, monkeypatch):
+    """F23–F28 使用有限值绘制 ECDF 和 raincloud，不改变图数量契约。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    for name in ("F23_ecdf_log_area.png", "F24_ecdf_eccentricity.png", "F25_ecdf_intensity.png"):
+        axes = figures[_RENDER_ORDER.index(name)].axes
+        assert len(axes) == 3
+        assert all(axis.get_ylim() == pytest.approx((0.0, 1.0)) for axis in axes)
+        day_lines = [
+            line for axis in axes for line in axis.lines
+            if line.get_label().startswith("day")
+        ]
+        assert day_lines
+        assert all(np.all(np.diff(line.get_ydata()) >= -1e-12) for line in day_lines)
+    for name in ("F26_raincloud_log_area.png", "F27_raincloud_eccentricity.png", "F28_raincloud_intensity.png"):
+        figure = figures[_RENDER_ORDER.index(name)]
+        assert len(figure.axes) == 3
+        assert sum(len(axis.collections) for axis in figure.axes) > 0
+
+
+@pytest.mark.parametrize(("n_fovs", "expected"), [(1, (1, 1)), (6, (6, 1)), (7, (6, 2)), (53, (6, 9))])
+def test_distribution_grid_wraps_large_fov_counts(n_fovs, expected):
+    """ECDF/raincloud 的 FOV 面板要换行，不能随 FOV 数无限加宽。"""
+    assert figs._distribution_grid(n_fovs) == expected
+
+
+def test_distribution_plots_use_wrapped_layout_and_lower_dpi(tmp_path, monkeypatch):
+    """几十个 FOV 时仍保留单文件契约，但不生成十万像素宽的位图。"""
+    n_fovs = 53
+    frame_rows = []
+    for fov_index in range(n_fovs):
+        for day_index, day in enumerate(("day0", "day3", "day5")):
+            frame_rows.append(
+                {
+                    "day": day,
+                    "fov": f"FOV-{fov_index:02d}",
+                    "instance_uid": f"{day}-FOV-{fov_index:02d}",
+                    "cluster": 1,
+                }
+            )
+    frame = pd.DataFrame(frame_rows)
+    features = pd.DataFrame({"log_area": np.linspace(1.0, 5.0, len(frame))})
+    saved_dpis: list[int] = []
+    monkeypatch.setattr(
+        plt.Figure,
+        "savefig",
+        lambda self, *args, **kwargs: saved_dpis.append(int(kwargs["dpi"])),
+    )
+
+    with _spy_figures(monkeypatch) as figures:
+        figs._plot_ecdf(tmp_path / "ecdf.png", frame, features, "log_area", "log(area)")
+        figs._plot_raincloud(tmp_path / "raincloud.png", frame, features, "log_area", "log(area)")
+
+    ecdf, raincloud = figures
+    assert ecdf.get_figwidth() == pytest.approx(18.0)
+    assert raincloud.get_figwidth() == pytest.approx(18.0)
+    assert ecdf.get_figheight() < 30.0
+    assert raincloud.get_figheight() < 35.0
+    assert len([axis for axis in ecdf.axes if axis.axison]) == n_fovs
+    assert len([axis for axis in raincloud.axes if axis.axison]) == n_fovs
+    assert saved_dpis == [figs._DISTRIBUTION_DPI, figs._DISTRIBUTION_DPI]
+
+
+def test_consistency_k_and_qc_figures_are_generated(fake_analysis_dir, tmp_path, monkeypatch):
+    """F29–F31 分别展示占比一致性、K 扫描和 QC 汇总。"""
+    with _spy_figures(monkeypatch) as figures:
+        figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    consistency = figures[_RENDER_ORDER.index("F29_cluster_proportion_consistency.png")]
+    assert len([axis for axis in consistency.axes if axis.axison]) == 3
+    k_figure = figures[_RENDER_ORDER.index("F30_k_selection_diagnostics.png")]
+    assert len(k_figure.axes) == 3
+    assert any(line.get_linestyle() == "--" for axis in k_figure.axes for line in axis.lines)
+    qc = figures[_RENDER_ORDER.index("F31_qc_overview.png")].axes[0]
+    assert qc.images[0].get_array().shape == (9, 10)
+    percentage_values = qc.images[0].get_array()[:, 1:]
+    assert np.all(percentage_values.compressed() >= 0.0)
+    assert np.all(percentage_values.compressed() <= 100.0)
+
+
+def test_metric_variants_replace_sampling_and_remove_obsolete_files(
+    fake_analysis_dir, tmp_path
+):
+    """默认 eccentricity 只额外生成 log_area/intensity，并清理所有旧抽样产物与重复视图。"""
+    obsolete = [
+        tmp_path / f"{prefix}{repeat}.png"
+        for prefix in (
+            "F1_umap_clusters_patches_sample-r",
+            "F2_umap_by_day_fov_sample-r",
+        )
+        for repeat in range(1, 4)
+    ] + [tmp_path / "umap_sample_uids.json"]
+    obsolete.append(tmp_path / "F1_umap_clusters_patches_by_eccentricity.png")
+    for path in obsolete:
+        path.write_bytes(b"old")
+
+    paths = figs.render_static(fake_analysis_dir, outdir=tmp_path)
+    names = {path.name for path in paths}
+
+    assert {
+        "F1_umap_clusters_patches_by_log_area.png",
+        "F1_umap_clusters_patches_by_intensity.png",
+    } <= names
+    assert "F1_umap_clusters_patches_by_eccentricity.png" not in names
+    assert all(not path.exists() for path in obsolete)
+    assert not any("_sample-r" in name for name in names)
+
+
+def test_custom_cluster_order_generates_all_standard_metric_variants(
+    fake_analysis_dir, tmp_path
+):
+    """cluster_order 为其他指标时，F1 主图保留该指标并补齐三种标准视图。"""
+    metrics_path = fake_analysis_dir / "analysis" / "kmeans_metrics.json"
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    metrics["ordering_score"] = {
+        "feature": "solidity",
+        "source": "native",
+        "order": "ascending",
+    }
+    metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+
+    names = {path.name for path in figs.render_static(fake_analysis_dir, outdir=tmp_path)}
+
+    assert {
+        "F1_umap_clusters_patches_by_eccentricity.png",
+        "F1_umap_clusters_patches_by_log_area.png",
+        "F1_umap_clusters_patches_by_intensity.png",
+    } <= names
+
+
+def test_standard_cluster_order_does_not_duplicate_its_metric_view(
+    fake_analysis_dir, tmp_path
+):
+    """log_area 已经是主图排序键时，不再额外生成同名指标视图。"""
+    metrics_path = fake_analysis_dir / "analysis" / "kmeans_metrics.json"
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    metrics["ordering_score"] = {
+        "feature": "log_area",
+        "source": "native",
+        "order": "ascending",
+    }
+    metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+
+    names = {path.name for path in figs.render_static(fake_analysis_dir, outdir=tmp_path)}
+
+    assert "F1_umap_clusters_patches_by_log_area.png" not in names
+    assert "F1_umap_clusters_patches_by_eccentricity.png" in names
+    assert "F1_umap_clusters_patches_by_intensity.png" in names
+
+
 def test_motion_note_distinguishes_absent_column_from_all_nan():
     """F6 的 motion 说明不能对"列不存在"声称已核对 NaN。"""
     uids = [row["instance_uid"] for row in _instances()]
@@ -796,22 +1118,26 @@ def test_square_view_rejects_non_two_dimensional_coordinates():
 
 
 def test_render_static_writes_the_figure_readme(fake_analysis_dir, tmp_path):
-    """出图顺手写 `README.md`：13 张图全列出来，并标出这棵目录里哪些还没画。"""
+    """出图顺手写 `README.md`：38 张图（含条件变体）全列出来，并标出这棵目录里哪些还没画。"""
     figs.render_static(fake_analysis_dir, outdir=tmp_path)
     readme = tmp_path / "README.md"
     assert readme.exists()
     text = readme.read_text(encoding="utf-8")
 
-    for name in _EXPECTED_FIGURES:  # 7 张静态图：已生成
+    for name in _EXPECTED_FIGURES:  # 12 张默认静态图：已生成
         assert name in text
     for name in ("F7_stacked_cluster_proportions.png", "F11_match_events.png"):  # 时间图：还没画也要列
         assert name in text
-    assert "已生成 **7 / 13**" in text
+    assert "已生成 **29 / 38**" in text
     assert "缺失 6 张" in text
     # 三条统一口径（motion 置空 / 离散采样点 / 簇号含义）必须在说明里
     assert "motion 是空的，不是 0" in text
     assert "离散采样点" in text
     assert "平均偏心率" in text
+    assert text.count("- **指标与计算**：") == len(figs._FIGURE_DOCS)
+    assert "density=bin计数/(有效样本数×bin宽度)" in text
+    assert "100×[median(day)-median(day0)]/abs(median(day0))" in text
+    assert "颜色是每列簇均值 z-score" in text
     assert not list(tmp_path.glob(".tmp-*"))
 
 
@@ -831,11 +1157,15 @@ def test_readme_marks_every_figure_generated_when_all_pngs_exist(tmp_path):
 
     lines = figs._readme_lines(tmp_path)
 
-    assert any("已生成 **13 / 13**" in line for line in lines)
+    assert any("已生成 **35 / 38**" in line for line in lines)
     assert not any("缺失 6 张" in line for line in lines)
 
 
 def test_readme_documents_every_rendered_figure():
-    """`_FIGURE_DOCS` 必须覆盖两张图名清单的全部图（少一条就是"图有、说明没有"）。"""
+    """`_FIGURE_DOCS` 前缀必须覆盖主图清单；后缀只允许条件生成变体。"""
     documented = [doc.name for doc in figs._FIGURE_DOCS]
-    assert documented == list(figs._FIGURE_NAMES) + list(figs._TEMPORAL_FIGURE_NAMES)
+    core = list(figs._FIGURE_NAMES) + list(figs._TEMPORAL_FIGURE_NAMES)
+    assert documented[: len(core)] == core
+    assert all(doc.conditional for doc in figs._FIGURE_DOCS[len(core) :])
+    assert not any("_sample-r" in name for name in documented)
+    assert set(documented) == set(figs._FIGURE_GUIDES)

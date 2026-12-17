@@ -405,7 +405,7 @@ def test_run_stage5_writes_uid_tagged_artifacts(monkeypatch, tmp_path):
 
     per_inst = pd.read_csv(out / "per_instance_features.csv")
     assert per_inst["instance_uid"].tolist() == uids
-    assert {_AREA, "eccentricity", "intensity", "speed"} <= set(per_inst.columns)
+    assert {_AREA, "log_area", "eccentricity", "intensity", "speed"} <= set(per_inst.columns)
     assert np.allclose(per_inst[_AREA].to_numpy(), X[:, 0])  # area 是 Stage 2 的原始列
     # 解释特征表里的 eccentricity 也必须是原始量纲（而不是 Stage 3 标准化之后的 score）
     assert np.allclose(per_inst["eccentricity"].to_numpy(), X[:, 1])
@@ -425,6 +425,19 @@ def test_run_stage5_writes_uid_tagged_artifacts(monkeypatch, tmp_path):
     # per-instance 的 eccentricity 列走原生列（与排序 score 是两个不同的决策）
     assert metrics["per_instance_features"]["eccentricity_path"] == _ECC
     assert metrics["per_instance_features"]["source_columns"][_ECC] is True
+    if metrics["per_instance_features"]["source_columns"]["log_area"]:
+        assert np.allclose(
+            per_inst["log_area"].to_numpy(dtype=np.float64),
+            pd.read_csv(tmp_path / "features" / "all_features.csv")["log_area"].to_numpy(dtype=np.float64),
+            equal_nan=True,
+        )
+    else:
+        assert metrics["per_instance_features"]["log_area_path"] == "derived_from_area"
+        assert np.allclose(
+            per_inst["log_area"].to_numpy(dtype=np.float64),
+            np.log(np.clip(per_inst[_AREA].to_numpy(dtype=np.float64), np.finfo(np.float64).tiny, None)),
+            equal_nan=True,
+        )
     assert metrics["n_objects"] == X.shape[0]
     assert metrics["row_identity"]["source"] == "features/all_features.csv 的 instance_uid 索引"
     # 论文口径：1..K 的簇均值在**原生**偏心率上递增

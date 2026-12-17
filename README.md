@@ -90,6 +90,10 @@ uv run python scripts/run_all.py \
 | `--masks 目录` | 分割掩码目录，与原图同名 stem 配对 |
 | `--output 目录` | 产物根目录（默认 `output`；换数据测试时用它避免覆盖上一次结果） |
 | `--jobs N` | 跨视野并行的进程数（默认 `1` = 顺序；`0` = 按核数自动）。见下面「性能」一节的实测：帧数少时并行反而更慢 |
+| `--exclude-small` | UMAP 图（F1/F2/F3）不画 `is_small` 实例（面积 < `config.SMALL_AREA_FLAG_PX`）。**仅显示层**：嵌入、聚类、F4–F6b、时间图与全部统计不受影响；开启时 `*_no-small.png` 变体不再生成（主图即过滤版） |
+| `--log-area` | 在 shape 特征块末尾追加 `log_area` / `log_convex_area` 两列（**本项目扩展，非论文特征集**；动机：原始面积类特征常因 σ=2 高方差过滤被拒，取对数后可进入景观，用于检验"高方差是否是它们缺席的原因"）。Stage 3 把两列按 shape / binary morphology 分组等权；启用即为新口径，与历史运行不可比；`stage2_qc.json` 的 `added_log_columns` 记账 |
+| `--cluster-order 特征名` | Stage 5 给表型簇编号 1..K 的排序键（按簇内平均该特征排序；默认 `moment_eccentricity` = 论文 Fig.2/3/4 口径）。可用 `all_features.csv` 里的任意单列（如 `solidity` / `area` / `mean_intensity`；`log_area` 需配合 `--log-area`）；**motion 类会被拒绝**（本项目 Stage2 有意跳过，无取值）。换键只重编号——UMAP、聚类与全部统计不变，但簇号含义与论文及历史运行不可比；排序口径记在 `kmeans_metrics.json` 的 `ordering_score` |
+| `--cluster-order-desc` | 簇编号按排序键降序（1 = 簇内均值最大；默认升序 1 = 最小） |
 
 `--images` 与 `--masks` 必须成对出现：原图与掩码一一配对，只给一个无法判断该用哪张。
 
@@ -121,11 +125,47 @@ uv run python scripts/run_all.py \
 也不写报告），每阶段耗时写进 `logs/run_all_timings.json`。
 
 > **关于 Stage 5 的簇编号**（易误读）：簇的构成完全由「Stage 3 预处理矩阵 → UMAP 2D → k-means」决定，
-> 离心率不参与划分；它只用来给**已经切好的**簇排编号（1 = 簇内平均偏心率最低、最圆；K = 最扁长），
-> 以对齐论文 Fig. 3 的口径。另外 `moment_eccentricity` 本身也是 Stage 3 特征矩阵里的一个 shape 特征，
-> 因此它**间接**影响嵌入与聚类，但没有被当成划分依据、也没有被单独加权。
+> 排序键不参与划分；它只用来给**已经切好的**簇排编号。默认键是 `moment_eccentricity`（1 = 簇内平均
+> 偏心率最低、最圆；K = 最扁长），以对齐论文 Fig. 3 的口径；`--cluster-order` 可换成任意特征列
+> （motion 类除外），`--cluster-order-desc` 反向。另外 `moment_eccentricity` 本身也是 Stage 3 特征
+> 矩阵里的一个 shape 特征，因此它**间接**影响嵌入与聚类，但没有被当成划分依据、也没有被单独加权。
 > `cluster_labels.csv` 里 `cluster` 是 1-based 编号、`cluster_raw` 是 k-means 原始 0-based 标签，
-> 两者的映射与排序 QC 都在 `kmeans_metrics.json`。
+> 两者的映射与排序 QC 都在 `kmeans_metrics.json`（`ordering_score`：feature / source / order /
+> 单调性三查 / 每簇均值）。
+
+### `--cluster-order` 排序键怎么选
+
+排序键只决定簇**编号**（1..K 沿该特征的簇内平均排序），不影响 UMAP、聚类与任何统计；键读的是
+Stage 2 的**原生表**（`all_features.csv`），所以没活过 Stage 3 高方差过滤的列（如 `area`）也能当键。
+选键的三条经验：**有可讲的梯度故事**（一句话说清两端是什么）、**量纲稳**（无量纲或取过 log，
+跨运行编号才稳）、**簇间均值分得开**（分不开时编号随随机种子翻转）。
+
+| 键名 | 是什么 | 编号轴（1 → K） | 注意 |
+| --- | --- | --- | --- |
+| `moment_eccentricity`（默认） | 等效椭圆离心率 | 圆 → 扁长 | 论文 Fig.2/3/4 口径，跨文献可比 |
+| `solidity` | 凸度 = area/convex_area（1 = 完全凸） | 光滑凸润 → 不规则/出芽/锯齿缘 | 出芽分化、侵袭边缘最敏感；无量纲有界，**首选替代** |
+| `extent` | 填充度 = area/包围盒面积 | 紧实 → 中空/细长分支 | 与偏心率互补：一个管拉长、一个管填充 |
+| `area` / `equivalent_diameter` | 面积 / 等效直径 | 小 → 大 | ⚠️ 与培养天数强耦合（先看 F6b 是否天数主导）；重尾，簇均值被少数巨大实例拖动 |
+| `log_area`（需 `--log-area`） | log(area) | 小 → 大（量纲稳） | 尺寸叙事的首选形态：重尾压平、编号跨运行更稳 |
+| `major_minor_axis_ratio` | 长短轴比（≥1） | 等轴 → 拉长 | 与偏心率单调等价，换了等于没换 |
+| `area_perim_aspect_ratio` | 圆度 = 4πA/P² | 圆 → 边界复杂 | 周长对分辨率敏感，跨放大倍率不可比 |
+| `mean_intensity` | 平均强度 | 暗 → 亮（`--cluster-order-desc` 反向） | 透光/密度/活力的代理（坏死变暗、致密化变亮）；依赖成像设置，跨批次要小心 |
+| `stddev_intensity` | 强度标准差 | 均质 → 内部异质 | 坏死核 vs 活性缘的轴；晚期药效 |
+| Haralick 纹理（`entropy`、`contrast` 等） | 灰度共生纹理统计 | 纹理简单 → 复杂 | 语义间接，先看贡献表再决定 |
+
+motion 类（名字含 `speed`/`flow`/`shear`/`curl`/`div`/`motion`）会被直接拒绝——Stage 2 有意跳过
+motion，特征矩阵里没有取值。
+
+**用数据挑键**：跑 `scripts/feature_contribution.py`，看 `analysis/feature_contribution.csv` 的
+`cluster_eta2` 列——η² 高（≳0.5）的键编号分得开、跨运行稳定；η² 低（<0.1）的簇均值几乎并列，
+编号会随种子翻转。事后核对：`kmeans_metrics.json` 的 `tied_score_means`（并列警告）与
+`mean_per_cluster_score`（每簇均值间隔）。
+
+```bash
+--cluster-order solidity                              # 不规则度轴（出芽/侵袭叙事）
+--cluster-order mean_intensity --cluster-order-desc   # 亮度轴，1 = 最亮（活力叙事）
+--log-area --cluster-order log_area                   # 稳量纲的尺寸轴（生长叙事）
+```
 
 ## 单阶段脚本
 
@@ -135,6 +175,7 @@ uv run python scripts/run_all.py \
 | `scripts/01_extract_instances.py` | `--images/--masks/--output`（只跑 Stage 1） |
 | `scripts/check_registration_geometry.py` | `--images/--masks/--output`（配准几何核验，读 Stage1 的产物 + 掩码） |
 | `scripts/check_umap_repeat.py` | 只需 `--output`（UMAP 重跑核验，只读产物） |
+| `scripts/feature_contribution.py` | 只需 `--output`（逐特征贡献表：每个保留特征的模块/家族 PC1 载荷与对分簇的 η²，落 `analysis/feature_contribution.csv`） |
 
 ## 产物
 
@@ -145,13 +186,38 @@ uv run python scripts/run_all.py \
 ├─ preprocessed/  X.npy, std_pow_transformer.joblib, keep_features.json, stage3_qc.json
 ├─ modules/       模块标签、模块表达、stage4_qc.json
 ├─ analysis/      umap_2d.csv, cluster_labels.csv, tracks.csv, matches.csv, *.npz, *_qc.json
-├─ figures/       F1–F6b（静态）+ F7–F11（时间）+ README.md（每张图是干什么/怎么读，自动生成）
+│                （另有条件产物 feature_contribution.csv：由 scripts/feature_contribution.py 生成）
+├─ figures/       F1–F6b（静态）+ F7–F11（时间）+ 条件生成的显示层变体 + README.md（自动生成的图说明）
 ├─ logs/          逐阶段日志、run_all_timings.json（有核验时还有两份 check json）
 └─ report.md      全部数字的来源与口径、图索引、局限
 ```
 
-`figures/README.md` 由 Stage 7 出图时自动重写（`biopheno.figures.write_figure_readme`）：13 张图逐条
-写"是什么 / 怎么读 / 依赖哪些上游产物"，并按目录里实际存在的文件标"已生成 / 缺失"——看图前先读它。
+`figures/README.md` 由 Stage 7 出图时自动重写（`biopheno.figures.write_figure_readme`）：每张图逐条
+写"是什么 / 怎么读 / 依赖哪些上游产物"，并按目录里实际存在的文件标"已生成 / 条件未满足 / 缺失"
+——看图前先读它。
+
+**F1/F2 的显示层变体**（条件生成，不改嵌入、聚类与任何统计口径；散点统一小点 + 半透明 + 无描边，
+大样本下不墨水饱和）：
+
+- `*_no-small.png`：剔除小实例版——Stage1 落了 `is_small` 列且并非全部实例都是小实例时生成，
+  散点只画 `is_small=False` 的实例（坐标范围与主图一致）；
+- `F1_umap_clusters_patches_by_eccentricity.png`、`F1_umap_clusters_patches_by_log_area.png`、
+  `F1_umap_clusters_patches_by_intensity.png`：同一 UMAP 坐标与 k-means 簇成员，只按对应指标的
+  每簇均值升序重新编号。F1 主图使用 Stage 5 的 `--cluster-order`；若该键已是三种标准指标之一，
+  则不重复生成对应变体；若使用其他指标，则三种标准视图都会额外生成。
+
+新增静态诊断图：
+
+- `F15_umap_log_area.png` / `F16_umap_eccentricity.png` / `F17_umap_intensity.png`：UMAP 连续指标着色；
+- `F18_spatial_clusters_day_fov.png` / `F19_spatial_log_area_day_fov.png`：实例质心空间回投；
+- `F20_day0_relative_change_heatmap.png`：各孔位相对自身 day0 的指标变化；
+- `F21_umap_fov_centroid_trajectories.png`：各孔位 UMAP 质心随采样日移动；
+- `F22_cluster_feature_heatmap.png`：簇 × Stage 2 原始可解释特征热图。
+- `F23_ecdf_log_area.png` / `F24_ecdf_eccentricity.png` / `F25_ecdf_intensity.png`：按孔位与 day 比较经验累积分布；
+- `F26_raincloud_log_area.png` / `F27_raincloud_eccentricity.png` / `F28_raincloud_intensity.png`：分布密度、箱线与原始散点；
+- `F29_cluster_proportion_consistency.png`：跨孔位簇占比一致性；
+- `F30_k_selection_diagnostics.png`：K 扫描与选中 K；
+- `F31_qc_overview.png`：Stage1–6 的 day × FOV 质量总览。
 
 ## 性能
 

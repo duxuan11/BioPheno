@@ -27,12 +27,17 @@
   （源码 `umap_.py:1952` 的 UserWarning "n_jobs value ... overridden to 1 by setting random_state"），
   所以论文参数可以逐字传、不需要额外补 `n_jobs=1` 也已经确定（实测 3 次坐标完全一致）。
 
-簇编号的排序 score 是**平均 eccentricity**（论文口径：1..K 按簇内平均偏心率递增），而且必须用**原生量纲**：
+簇编号的排序 score 默认是**平均 eccentricity**（论文口径：1..K 按簇内平均偏心率递增），且必须用**原生量纲**：
 论文的编号、图与报告都按原生单位（0 = 类圆、越接近 1 越扁长），而 Yeo-Johnson + 标准化虽然逐行单调，
-却可能翻转**簇均值**的先后（各簇分布宽度不同时）。所以选择顺序是 `all_features.csv` 的原生
-`moment_eccentricity` → bbox 推导值 →（最后手段）Stage 3 预处理列；实际走了哪条路写在 `kmeans_metrics.json`
-的 `eccentricity_score.source` 里，绝不静默换口径，并把每簇均值（原生单位 / score 单位）与三套单调性检查
-（`monotone_native` / `monotone_score` / `monotone_preprocessed`）一并落盘。
+却可能翻转**簇均值**的先后（各簇分布宽度不同时）。所以默认键的选择顺序是 `all_features.csv` 的原生
+`moment_eccentricity` → bbox 推导值 →（最后手段）Stage 3 预处理列。`--cluster-order` 可换成特征表里的任意
+单列（motion 类直接拒绝——本项目 Stage2 有意跳过 motion，矩阵里没有取值）：自定义键走「原生列 → 预处理列」
+两级兜底（bbox 推导只对偏心率有意义，不通用）。实际走了哪条路写在 `kmeans_metrics.json` 的
+`ordering_score.source` 里，绝不静默换口径，并把每簇均值（原生单位 / score 单位）与三套单调性检查
+（`monotone_native` / `monotone_score` / `monotone_preprocessed`）一并落盘。换键只重编号：UMAP、聚类与全部
+统计不受影响，但簇号含义随之改变，与论文/历史运行不可比。选键经验（无量纲/量纲稳、簇间均值分得开）
+与常用候选清单（solidity / extent / log_area / mean_intensity / stddev_intensity …）见 README 的
+「--cluster-order 排序键怎么选」小节。
 `per_instance_features.csv` 的 `eccentricity` 列是**另一件事**：它只需要原生量纲，取原生列、缺列时用 bbox，
 与"score 走了哪条路"无关，所以单独记 `per_instance_features.eccentricity_path`。
 
@@ -81,16 +86,19 @@ _LABELS_FILE: str = "cluster_labels.csv"
 _PER_INSTANCE_FILE: str = "per_instance_features.csv"
 _METRICS_FILE: str = "kmeans_metrics.json"
 
-# 簇排序 score 的特征名（Stage 2 的 binary morphology 家族，见 SPOT preprocessing 的 SAM_FEATURE_GROUPS）。
+# 簇排序 score 的默认特征名（Stage 2 的 binary morphology 家族，见 SPOT preprocessing 的 SAM_FEATURE_GROUPS）。
 _ECC_FEATURE: str = "moment_eccentricity"
-# 排序 score 的来源标签（写进 QC 的 `eccentricity_score.source`，机器可读、便于下游核对）。
+# 排序 score 的来源标签（写进 QC 的 `ordering_score.source`，机器可读、便于下游核对）；
+# 默认键的原生路径沿用论文叫法 "moment_eccentricity"，自定义键的原生路径叫 "native"。
 _NATIVE_SOURCE: str = "moment_eccentricity"
+_NATIVE_CUSTOM_SOURCE: str = "native"
 _BBOX_SOURCE: str = "bbox"
 _PREPROCESSED_SOURCE: str = "preprocessed"
 # bbox 偏心率兜底需要的列（Stage 1 的 all_instances.csv）。
 _BBOX_COLUMNS: tuple[str, ...] = ("r0", "c0", "r1", "c1")
 # 每实例解释特征（Spec §6-Stage5：area / eccentricity / intensity，speed 置空）。
 _AREA_FEATURE: str = "area"
+_LOG_AREA_FEATURE: str = "log_area"
 _INTENSITY_FEATURE: str = "mean_intensity"
 _SPEED_FEATURE: str = "speed"
 
@@ -98,7 +106,14 @@ _SPEED_FEATURE: str = "speed"
 _ROW_SOURCE: str = "features/all_features.csv 的 instance_uid 索引"
 
 # 逐实例特征表的列序（下游 Stage 6/7 直接按列名取）。
-_PER_INSTANCE_COLUMNS: tuple[str, ...] = ("instance_uid", _AREA_FEATURE, "eccentricity", "intensity", _SPEED_FEATURE)
+_PER_INSTANCE_COLUMNS: tuple[str, ...] = (
+    "instance_uid",
+    _AREA_FEATURE,
+    _LOG_AREA_FEATURE,
+    "eccentricity",
+    "intensity",
+    _SPEED_FEATURE,
+)
 
 # QC 里记录的 pandas-3 兼容说明（见 `_pandas3_elbow_compat`）。
 _ELBOW_SHIM_NOTE: str = (
@@ -273,16 +288,18 @@ def cluster(embedding: np.ndarray, k_range=cfg.KMEANS_K_RANGE) -> tuple[np.ndarr
     return cluster_labels, metrics
 
 
-def order_clusters_by_score(clusters: np.ndarray, score: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """按簇内平均 score（论文用 eccentricity）升序重排簇编号，返回 1-based 编号与映射表。
+def order_clusters_by_score(
+    clusters: np.ndarray, score: np.ndarray, order: str = "ascending", label: str | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """按簇内平均 score（论文用 eccentricity）重排簇编号，返回 1-based 编号与映射表。
 
-    SPOT 的 `reorder_and_relabel_clusters(clusters, score, order="ascending")` 给的是 0-based 排行号与
+    SPOT 的 `reorder_and_relabel_clusters(clusters, score, order)` 给的是 0-based 排行号与
     `{旧标签: 新标签}` dict；论文口径是 1..K，所以这里统一 +1。
 
     Returns
     -------
     ordered : (N,) int array
-        1-based 新簇标签（1 = 平均 score 最小）。
+        1-based 新簇标签（ascending 时 1 = 平均 score 最小；descending 时 1 = 最大）。
     mapping : (K, 2) int array
         映射表，每行 `(旧标签, 新标签)`，按旧标签升序。用二维数组而不是 dict 是为了支持任意整数标签
         （k-means 给的是 0..K-1，但外部传入的标签不保证连续）。
@@ -293,15 +310,18 @@ def order_clusters_by_score(clusters: np.ndarray, score: np.ndarray) -> tuple[np
         _fail(f"簇标签与 score 都必须是一维，实际 {clusters.ndim} 维与 {score.ndim} 维")
     if clusters.shape != score.shape:
         _fail(f"簇标签 {clusters.size} 个、score {score.size} 个，长度不一致：无法按簇取平均")
+    if order not in ("ascending", "descending"):
+        _fail(f"排序方向只认 ascending / descending，实际 {order!r}")
     n_clusters = int(np.unique(clusters).size)
     if n_clusters < 2:
         _fail(f"只有 {n_clusters} 个簇，没有可排序的对象（k-means 至少应给出 2 个簇）")
     if not np.all(np.isfinite(score)):
         n_bad = int((~np.isfinite(score)).sum())
-        _fail(f"簇排序 score 里有 {n_bad} 个非有限值：算不出簇内平均 score，无法给簇编号")
+        named = f"（排序键 {label}）" if label else ""
+        _fail(f"簇排序 score{named}里有 {n_bad} 个非有限值：算不出簇内平均 score，无法给簇编号")
 
     relabeled, cluster_mapping_dict = sam.reorder_and_relabel_clusters(
-        clusters.astype(np.int64), score, order="ascending"
+        clusters.astype(np.int64), score, order=order
     )
     relabeled = np.asarray(relabeled, dtype=np.int64)
     # SPOT 的排序号从 0 开始；若上游改成 1-based，我们的 +1 会静默错一格，所以先断言再偏移
@@ -480,51 +500,111 @@ def _raw_column(table: pd.DataFrame, name: str) -> tuple[np.ndarray, bool]:
     return np.full(len(table), np.nan, dtype=np.float64), False
 
 
-def _eccentricity_score(
-    X: np.ndarray, names: list[str], table: pd.DataFrame, bbox_ecc: np.ndarray | None
-) -> tuple[np.ndarray, dict]:
-    """给出簇排序 score（平均 eccentricity，原生量纲优先）及其口径说明。
+def _order_key_candidates(table: pd.DataFrame, limit: int = 15) -> list[str]:
+    """特征表里可作为排序键的候选列（去掉 instance_uid 身份列，并按 SPOT 的分类剔除 motion 类）。
 
-    选择顺序（控制者裁定）：Stage 2 的**原生** `moment_eccentricity` → bbox 推导值 → Stage 3 预处理列。
-    为什么不优先用 UMAP 所在的那份预处理列：Yeo-Johnson + 标准化是逐行单调变换，但各簇分布宽度不同时
-    **簇均值**的先后会翻转，而论文按原生量纲的平均偏心率给簇编号，所有图与报告也都是原生单位。
-    走了哪条路写进 `info["source"]`（`moment_eccentricity` / `bbox` / `preprocessed`），绝不静默换口径。
+    motion 类被剔除是因为 Stage2 有意跳过 motion、矩阵里没有取值（见 `_reject_motion_order_key`）。
     """
-    if _ECC_FEATURE in table.columns:
-        return np.asarray(table[_ECC_FEATURE], dtype=np.float64), {
-            "source": _NATIVE_SOURCE,
-            "feature": _ECC_FEATURE,
-            "units": "原生量纲（0 = 类圆，越接近 1 越扁长）",
-            "description": (f"Stage2 的 all_features.csv 里 {_ECC_FEATURE} 原始列：与论文编号口径一致的原生单位"),
+    columns = [str(name) for name in table.columns if str(name) != "instance_uid"]
+    types, _scope = sam.get_SAM_feature_type(np.asarray(columns, dtype=object))
+    candidates = [name for name, code in zip(columns, types) if int(code) != 2]
+    return candidates[:limit]
+
+
+def _reject_motion_order_key(feature: str) -> None:
+    """排序键若是 motion 类（SPOT 按名字子串判定：flow/speed/motion/div/curl/shear 等）则直接报错。
+
+    本项目 Stage2 有意跳过 motion（Spec §6-Stage2），特征矩阵里没有它的取值（per_instance 的 speed 只是
+    NaN 占位），按它排序无从谈起。检查放在存在性检查**之前**：motion 列本来就不在表里，先查类型才能点名
+    真正原因，而不是给一句泛化的"列不存在"。未认识的名字默认 shape（实测 log_area/log_convex_area 不误伤）。
+    """
+    feature_type, _scope = sam.get_SAM_feature_type(np.asarray([feature], dtype=object))
+    if int(feature_type[0]) == 2:
+        _fail(
+            f"排序键 {feature} 是 motion 类特征（SPOT 按名字判类）：本项目 Stage2 有意跳过 motion"
+            "（Spec §6-Stage2），特征矩阵里没有它的取值，无法按它给簇编号。请改用 shape / appearance 类列"
+        )
+
+
+def _ordering_score(
+    X: np.ndarray, names: list[str], table: pd.DataFrame, feature: str, bbox_ecc: np.ndarray | None
+) -> tuple[np.ndarray, dict]:
+    """给出簇排序 score（按指定特征的簇内平均排序，原生量纲优先）及其口径说明。
+
+    默认键 `moment_eccentricity` 的选择顺序（控制者裁定）：Stage 2 的**原生**列 → bbox 推导值 →
+    Stage 3 预处理列。为什么不优先用 UMAP 所在的那份预处理列：Yeo-Johnson + 标准化是逐行单调变换，
+    但各簇分布宽度不同时**簇均值**的先后会翻转，而论文按原生量纲的平均偏心率给簇编号，所有图与报告
+    也都是原生单位。自定义键（`--cluster-order`）走「原生列 → 预处理列」两级兜底——bbox 推导公式只对
+    偏心率有意义，不通用。走了哪条路写进 `info["source"]`，绝不静默换口径。
+    """
+    _reject_motion_order_key(feature)
+
+    if feature == _ECC_FEATURE:
+        if feature in table.columns:
+            return np.asarray(table[feature], dtype=np.float64), {
+                "source": _NATIVE_SOURCE,
+                "feature": _ECC_FEATURE,
+                "units": "原生量纲（0 = 类圆，越接近 1 越扁长）",
+                "description": (f"Stage2 的 all_features.csv 里 {_ECC_FEATURE} 原始列：与论文编号口径一致的原生单位"),
+                "fallback_used": False,
+            }
+        if bbox_ecc is not None:
+            return np.asarray(bbox_ecc, dtype=np.float64), {
+                "source": _BBOX_SOURCE,
+                "feature": None,
+                "units": "原生量纲（bbox 的 sqrt(1 - (短边/长边)^2)，0 = 正方形）",
+                "description": (
+                    f"{_ECC_FEATURE} 不在 Stage2 的特征表里，改用 all_instances.csv 的 bbox："
+                    "sqrt(1 - (短边/长边)^2)，短边 = min(c1-c0+1, r1-r0+1)"
+                ),
+                "fallback_used": True,
+            }
+        if feature in names:
+            column = names.index(feature)
+            return np.asarray(X[:, column], dtype=np.float64), {
+                "source": _PREPROCESSED_SOURCE,
+                "feature": _ECC_FEATURE,
+                "units": "Stage3 预处理后的无量纲取值（最后手段：原生列与 bbox 都不可用）",
+                "description": (
+                    f"原生 {_ECC_FEATURE} 与 bbox 都不可用，只能用 preprocessed/X.npy 的第 {column} 列"
+                    "（Stage3 全局 power transform + 标准化之后）；各簇分布宽度不同时簇均值次序可能与原生量纲不同"
+                ),
+                "fallback_used": True,
+            }
+        _fail(
+            f"拿不到任何 eccentricity：Stage2 的 all_features.csv 里没有 {_ECC_FEATURE} 列，"
+            f"all_instances.csv 里没有 bbox 列 {list(_BBOX_COLUMNS)}，Stage3 保留的特征里也没有 {_ECC_FEATURE}。"
+            "簇编号需要按平均偏心率排序，请重跑 Stage1/Stage2/Stage3"
+        )
+
+    if feature in table.columns:
+        return np.asarray(table[feature], dtype=np.float64), {
+            "source": _NATIVE_CUSTOM_SOURCE,
+            "feature": feature,
+            "units": "Stage2 的原生量纲",
+            "description": f"Stage2 的 all_features.csv 里 {feature} 原始列（--cluster-order 指定的排序键）",
             "fallback_used": False,
         }
-    if bbox_ecc is not None:
-        return np.asarray(bbox_ecc, dtype=np.float64), {
-            "source": _BBOX_SOURCE,
-            "feature": None,
-            "units": "原生量纲（bbox 的 sqrt(1 - (短边/长边)^2)，0 = 正方形）",
-            "description": (
-                f"{_ECC_FEATURE} 不在 Stage2 的特征表里，改用 all_instances.csv 的 bbox："
-                "sqrt(1 - (短边/长边)^2)，短边 = min(c1-c0+1, r1-r0+1)"
-            ),
-            "fallback_used": True,
-        }
-    if _ECC_FEATURE in names:
-        column = names.index(_ECC_FEATURE)
+    if feature in names:
+        column = names.index(feature)
         return np.asarray(X[:, column], dtype=np.float64), {
             "source": _PREPROCESSED_SOURCE,
-            "feature": _ECC_FEATURE,
-            "units": "Stage3 预处理后的无量纲取值（最后手段：原生列与 bbox 都不可用）",
+            "feature": feature,
+            "units": "Stage3 预处理后的无量纲取值（兜底：原生列不可用）",
             "description": (
-                f"原生 {_ECC_FEATURE} 与 bbox 都不可用，只能用 preprocessed/X.npy 的第 {column} 列"
+                f"Stage2 的 all_features.csv 里没有 {feature} 列，只能用 preprocessed/X.npy 的第 {column} 列"
                 "（Stage3 全局 power transform + 标准化之后）；各簇分布宽度不同时簇均值次序可能与原生量纲不同"
             ),
             "fallback_used": True,
         }
+    hint = (
+        "（该列由 --log-area 追加，需在 Stage2 开启 --log-area 才存在）" if feature in ("log_area", "log_convex_area") else ""
+    )
+    candidates = _order_key_candidates(table)
+    shown = "、".join(candidates) if candidates else "（表里没有非 motion 的特征列）"
     _fail(
-        f"拿不到任何 eccentricity：Stage2 的 all_features.csv 里没有 {_ECC_FEATURE} 列，"
-        f"all_instances.csv 里没有 bbox 列 {list(_BBOX_COLUMNS)}，Stage3 保留的特征里也没有 {_ECC_FEATURE}。"
-        "簇编号需要按平均偏心率排序，请重跑 Stage1/Stage2/Stage3"
+        f"拿不到排序键 {feature}{hint}：Stage2 的 all_features.csv 里没有这一列，"
+        f"Stage3 保留的特征（preprocessed/X.npy 的列名）里也没有。可用的候选列：{shown}"
     )
 
 
@@ -548,11 +628,13 @@ def _cluster_means(labels: np.ndarray, values: np.ndarray) -> dict[str, float]:
     return {str(int(k)): float(np.mean(values[labels == k])) for k in sorted(np.unique(labels).tolist())}
 
 
-def _is_non_decreasing(means: dict[str, float]) -> bool:
-    """簇号升序时均值是否非递减（浮点误差按 1e-12 的相对容差吸收）。"""
+def _is_non_decreasing(means: dict[str, float], descending: bool = False) -> bool:
+    """簇号升序时均值是否沿排序方向单调（升序查非递减、降序查非递增；浮点误差按 1e-12 相对容差吸收）。"""
     values = np.asarray(list(means.values()), dtype=np.float64)
     if values.size < 2:
         return True
+    if descending:
+        values = -values
     tolerance = 1e-12 * max(1.0, float(np.max(np.abs(values))))
     return bool(np.all(np.diff(values) >= -tolerance))
 
@@ -563,18 +645,21 @@ def _has_ties(means: dict[str, float]) -> bool:
     return bool(np.unique(np.round(values, 12)).size < values.size)
 
 
-def _numbering_qc(labels: np.ndarray, *, score: np.ndarray, native, preprocessed, source: str) -> dict:
-    """核对 1-based 簇编号的单调性，并把"原生 / score / 预处理"三套簇均值一起落盘。
+def _numbering_qc(
+    labels: np.ndarray, *, score: np.ndarray, native, preprocessed, source: str, descending: bool = False
+) -> dict:
+    """核对 1-based 簇编号沿排序方向的单调性，并把"原生 / score / 预处理"三套簇均值一起落盘。
 
-    编号必须按**实际使用的 score** 升序，否则说明 `reorder_and_relabel_clusters` 的升序语义被破坏
-    （那是实现 bug，直接报中文错误）。原生量纲与预处理量纲的次序**可能不同**（各簇分布宽度不同时，
+    编号必须按**实际使用的 score** 沿指定方向单调，否则说明 `reorder_and_relabel_clusters` 的排序语义被
+    破坏（那是实现 bug，直接报中文错误）。原生量纲与预处理量纲的次序**可能不同**（各簇分布宽度不同时，
     逐行单调的 Yeo-Johnson + 标准化会翻转簇均值次序）：论文口径以原生量纲为准，所以这种分歧只 warn + flag。
     """
+    direction = "降序" if descending else "升序"
     score_means = _cluster_means(labels, np.asarray(score, dtype=np.float64))
-    if not _is_non_decreasing(score_means):
+    if not _is_non_decreasing(score_means, descending=descending):
         _fail(
-            f"簇编号不是按排序 score（来源 {source}）升序：每个 1..K 簇的均值是 {score_means}。"
-            "这是重排实现的问题（reorder_and_relabel_clusters 应按簇均值升序给号），"
+            f"簇编号不是按排序 score（来源 {source}）{direction}：每个 1..K 簇的均值是 {score_means}。"
+            "这是重排实现的问题（reorder_and_relabel_clusters 应按簇均值沿指定方向给号），"
             "请检查 landscape.order_clusters_by_score"
         )
     qc = {
@@ -588,20 +673,25 @@ def _numbering_qc(labels: np.ndarray, *, score: np.ndarray, native, preprocessed
     if native is not None:
         native_means = _cluster_means(labels, np.asarray(native, dtype=np.float64))
         qc["mean_per_cluster_native"] = native_means
-        qc["monotone_native"] = _is_non_decreasing(native_means)
+        qc["monotone_native"] = _is_non_decreasing(native_means, descending=descending)
     if preprocessed is not None:
         preprocessed_means = _cluster_means(labels, np.asarray(preprocessed, dtype=np.float64))
-        qc["monotone_preprocessed"] = _is_non_decreasing(preprocessed_means)
+        qc["monotone_preprocessed"] = _is_non_decreasing(preprocessed_means, descending=descending)
     return qc
 
 
-def run_stage5() -> None:
+def run_stage5(cluster_order: str | None = None, cluster_order_desc: bool | None = None) -> None:
     """跑完 Stage 5 并落盘（Spec §6-Stage5）：读 `output/preprocessed/` + `output/features/` +
     `output/instances/`，写 `output/analysis/`。
 
+    `cluster_order` / `cluster_order_desc` 覆盖簇编号的排序键与方向（None = 用 `config.CLUSTER_ORDER_FEATURE`
+    / `config.CLUSTER_ORDER_DESCENDING`，默认即论文的偏心率升序）。motion 类键会被拒绝（Stage2 有意跳过）；
+    换键只重编号，UMAP / 聚类 / 统计不受影响，但簇号含义与论文及历史运行不可比。
+
     流程：`embed`（UMAP，参数全来自 `cfg.UMAP_PARAMS`）→ `cluster`（SPOT 的 elbow 扫描，ploton=False）
-    → `order_clusters_by_score`（按簇内平均 eccentricity 升序编号 1..K，score 用**原生量纲**：
-    `all_features.csv` 的 `moment_eccentricity` → bbox 推导值 → Stage3 预处理列）。
+    → `order_clusters_by_score`（按簇内平均排序键沿指定方向编号 1..K，score 用**原生量纲**：默认键走
+    `all_features.csv` 的 `moment_eccentricity` → bbox 推导值 → Stage3 预处理列；自定义键走原生列 →
+    预处理列两级兜底）。
 
     产物（全部带 `instance_uid`，行序 = Stage 2 的实例序，下游不用再猜行序）：
     - `umap_2d.csv`：`instance_uid` / `umap_1` / `umap_2`；
@@ -611,11 +701,13 @@ def run_stage5() -> None:
       —— area/eccentricity/intensity 取 Stage 2 的**原始量纲**（柱状图要用真实单位）；不可用的列写 NaN 并
       在 QC 里记名；`speed` 恒为 NaN（motion 被有意跳过，Spec §6-Stage2）；
     - `kmeans_metrics.json`：K 扫描的 inertia / silhouette / adjusted inertia、选中的 K、簇映射、
-      排序口径与单调性 QC（`eccentricity_score`：`source` / 原生与 score 单位的每簇均值 /
+      排序口径与单调性 QC（`ordering_score`：`feature` / `source` / `order` / 原生与 score 单位的每簇均值 /
       `monotone_native` / `monotone_score` / `monotone_preprocessed`）、行身份来源、每实例解释特征的取列来源、耗时。
 
     失败时的磁盘状态与 Stage 1–4 一致：落盘前失败的路径不动上一轮产物；确定要写时才先删旧的四份。
     """
+    order_feature = cfg.CLUSTER_ORDER_FEATURE if cluster_order is None else str(cluster_order)
+    descending = bool(cfg.CLUSTER_ORDER_DESCENDING if cluster_order_desc is None else cluster_order_desc)
     t_start = time.perf_counter()
     X, names = _read_preprocessed()
     table = _read_stage2_table()
@@ -647,38 +739,59 @@ def run_stage5() -> None:
     # 按 X 的行序取 meta（Stage 2 只给有可用轮廓的实例算特征，行序与 all_instances.csv 天然不同）
     meta_rows = meta_by_uid.loc[uids]
 
-    # 原生量纲的偏心率只算一次：簇排序 score 与 per_instance_features 都从这里取（以前两处各算一遍）。
+    # 原生量纲的偏心率只算一次：per_instance_features 的 eccentricity 列从这里取，默认排序键也复用它。
     # bbox 只在原生列不可用时才算，所以缺 bbox 列不会拖累"原生列在手"的正常路径。
     raw_ecc, has_raw_ecc = _raw_column(table, _ECC_FEATURE)
     bbox_ecc = _bbox_eccentricity(meta_rows) if (not has_raw_ecc and _has_bbox_columns(meta_rows)) else None
-    score, ecc_info = _eccentricity_score(X, names, table, bbox_ecc)
+    score, order_info = _ordering_score(X, names, table, order_feature, bbox_ecc)
+    # QC 的 native = 排序键的原生列（默认键沿用 raw_ecc / bbox 那条链；自定义键缺原生列时记 None）
+    if order_feature == _ECC_FEATURE:
+        native_score = raw_ecc if has_raw_ecc else bbox_ecc
+    else:
+        native_column, has_native = _raw_column(table, order_feature)
+        native_score = native_column if has_native else None
     # 预处理列不参与编号，只在 QC 里用来对比"原生 vs 预处理"的簇均值次序
-    preprocessed_ecc = np.asarray(X[:, names.index(_ECC_FEATURE)], dtype=np.float64) if _ECC_FEATURE in names else None
+    preprocessed_score = (
+        np.asarray(X[:, names.index(order_feature)], dtype=np.float64) if order_feature in names else None
+    )
 
     t_embed = time.perf_counter()
     embedding = embed(X)
     t_cluster = time.perf_counter()
     raw_labels, metrics = cluster(embedding)
     t_order = time.perf_counter()
-    ordered, mapping = order_clusters_by_score(raw_labels, score)
+    ordered, mapping = order_clusters_by_score(
+        raw_labels, score, order="descending" if descending else "ascending", label=order_feature
+    )
     numbering = _numbering_qc(
         ordered,
         score=score,
-        native=raw_ecc if has_raw_ecc else bbox_ecc,
-        preprocessed=preprocessed_ecc,
-        source=ecc_info["source"],
+        native=native_score,
+        preprocessed=preprocessed_score,
+        source=order_info["source"],
+        descending=descending,
     )
     t_accounting = time.perf_counter()
 
     # 每实例解释特征取 Stage 2 的**原始量纲**（柱状图要用真实单位）。这里的 eccentricity 列与
     # "排序 score 走了哪条路"是两件不同的事：只要原生量纲，所以取原生列、缺列时才用 bbox 推导值。
     area, has_area = _raw_column(table, _AREA_FEATURE)
+    raw_log_area, has_raw_log_area = _raw_column(table, _LOG_AREA_FEATURE)
+    log_area = np.asarray(raw_log_area, dtype=np.float64).copy()
+    derived_log_area = False
+    if not has_raw_log_area and has_area:
+        # 兼容旧产物：历史 per_instance_features 可能还没有 log_area 列，显示层可由原生 area 推导。
+        valid = np.isfinite(area) & (area > 0.0)
+        log_area = np.full(len(area), np.nan, dtype=np.float64)
+        log_area[valid] = np.log(area[valid])
+        derived_log_area = True
     intensity, has_intensity = _raw_column(table, _INTENSITY_FEATURE)
     per_instance_ecc, _has_per_instance_ecc, per_instance_ecc_path = _per_instance_eccentricity(table, bbox_ecc)
     per_instance = pd.DataFrame(
         {
             "instance_uid": uids,
             _AREA_FEATURE: area,
+            _LOG_AREA_FEATURE: log_area,
             "eccentricity": per_instance_ecc,
             "intensity": intensity,
             _SPEED_FEATURE: np.full(len(uids), np.nan),
@@ -708,7 +821,7 @@ def run_stage5() -> None:
     per_instance.to_csv(out_root / _PER_INSTANCE_FILE, index=False, float_format="%.10g")
     t_written = time.perf_counter()
 
-    ecc_info = {**ecc_info, "order": "ascending", **numbering}
+    order_info = {**order_info, "order": "descending" if descending else "ascending", **numbering}
     metrics = {
         **metrics,
         "umap_params": dict(cfg.UMAP_PARAMS),
@@ -721,24 +834,31 @@ def run_stage5() -> None:
             "n_instances": len(uids),
             "uid_column": "instance_uid（umap_2d.csv / cluster_labels.csv / per_instance_features.csv 都有）",
         },
-        "eccentricity_score": ecc_info,
+        "ordering_score": order_info,
         "cluster_mapping": {str(old): int(new) for old, new in mapping},
         "cluster_sizes": {str(int(k)): int(v) for k, v in zip(*np.unique(ordered, return_counts=True))},
         "per_instance_features": {
             "columns": list(_PER_INSTANCE_COLUMNS),
-            "source_columns": {_AREA_FEATURE: has_area, _ECC_FEATURE: has_raw_ecc, _INTENSITY_FEATURE: has_intensity},
+            "source_columns": {
+                _AREA_FEATURE: has_area,
+                _LOG_AREA_FEATURE: has_raw_log_area,
+                _ECC_FEATURE: has_raw_ecc,
+                _INTENSITY_FEATURE: has_intensity,
+            },
             "missing": [
                 name
                 for name, present in (
                     (_AREA_FEATURE, has_area),
+                    (_LOG_AREA_FEATURE, has_raw_log_area or derived_log_area),
                     (_ECC_FEATURE, has_raw_ecc),
                     (_INTENSITY_FEATURE, has_intensity),
                 )
                 if not present
             ],
+            "log_area_path": _LOG_AREA_FEATURE if has_raw_log_area else ("derived_from_area" if derived_log_area else None),
             "eccentricity_path": per_instance_ecc_path,
             "eccentricity_path_note": (
-                "这一列只要能用的原生量纲；与排序 score 的选择（eccentricity_score.source）相互独立"
+                "这一列只要能用的原生量纲；与排序 score 的选择（ordering_score.source）相互独立"
             ),
             "speed": "NaN 占位（motion 特征被有意跳过，Spec §6-Stage2）",
         },
@@ -756,24 +876,30 @@ def run_stage5() -> None:
     }
     (out_root / _METRICS_FILE).write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    direction = "降序" if descending else "升序"
     print(
         f"Stage5 完成：{X.shape[0]} 个实例 × {X.shape[1]} 维 → UMAP({cfg.UMAP_PARAMS}) → "
         f"{metrics['n_clusters']} 个表型簇（K={metrics['k']}，扫描 {metrics['k_scanned']}），"
-        f"按平均 eccentricity（{ecc_info['source']}）升序编号，耗时 {metrics['timing_seconds']['total']}s → {out_root}"
+        f"按平均 {order_feature}（{order_info['source']}）{direction}编号，"
+        f"耗时 {metrics['timing_seconds']['total']}s → {out_root}"
     )
-    if ecc_info["fallback_used"]:
+    if order_feature != _ECC_FEATURE:
         print(
-            f"警告：簇排序 score 退到 {ecc_info['source']}（{ecc_info['description']}），"
+            f"提示：排序键是 {order_feature}（非论文默认的 {_ECC_FEATURE}），簇号含义与论文及历史运行不可比"
+        )
+    if order_info["fallback_used"]:
+        print(
+            f"警告：簇排序 score 退到 {order_info['source']}（{order_info['description']}），"
             f"详见 {out_root / _METRICS_FILE}"
         )
-    if numbering["monotone_preprocessed"] is False and ecc_info["source"] != _PREPROCESSED_SOURCE:
+    if numbering["monotone_preprocessed"] is False and order_info["source"] != _PREPROCESSED_SOURCE:
         print(
-            f"警告：簇编号在原生量纲（{ecc_info['source']}）下单调，但在 Stage3 预处理列下不单调"
+            f"警告：簇编号在原生量纲（{order_info['source']}）下单调，但在 Stage3 预处理列下不单调"
             f"（各簇分布宽度不同）；按论文口径以原生量纲为准，{out_root / _METRICS_FILE} 里 monotone_preprocessed=false"
         )
     if numbering["tied_score_means"]:
         print(
-            f"警告：排序 score（{ecc_info['source']}）的簇均值有并列：{numbering['mean_per_cluster_score']}，"
+            f"警告：排序 score（{order_info['source']}）的簇均值有并列：{numbering['mean_per_cluster_score']}，"
             "并列簇之间的编号是任意的"
         )
     missing_per_instance = metrics["per_instance_features"]["missing"]

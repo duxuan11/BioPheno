@@ -116,6 +116,34 @@ def test_discover_accepts_mask_suffix_variants(tmp_path):
     assert data.frames[0].mask.name == "A1_day0_mask.tif"
 
 
+def test_discover_fallback_matches_underscore_image_to_hyphen_mask(tmp_path):
+    """无 day 子目录时，支持 {名称}_{天数}_{编号} 与 {名称}-{天数}-{编号} 跨风格配对。"""
+    images = tmp_path / "images"
+    masks = tmp_path / "masks"
+    images.mkdir()
+    masks.mkdir()
+    (images / "142T_day0_B2.png").write_bytes(b"")
+    (masks / "142T-day0-B2.tif").write_bytes(b"")
+    data = inp.discover(images, masks)
+    assert len(data.frames) == 1
+    assert data.frames[0].mask.name == "142T-day0-B2.tif"
+    assert (data.frames[0].day, data.frames[0].day_number) == ("day0", 0)
+
+
+def test_discover_fallback_matches_hyphen_image_to_underscore_mask(tmp_path):
+    """无 day 子目录时，反向跨风格也能配对。"""
+    images = tmp_path / "images"
+    masks = tmp_path / "masks"
+    images.mkdir()
+    masks.mkdir()
+    (images / "142T-day3-B2.png").write_bytes(b"")
+    (masks / "142T_day3_B2.tif").write_bytes(b"")
+    data = inp.discover(images, masks)
+    assert len(data.frames) == 1
+    assert data.frames[0].mask.name == "142T_day3_B2.tif"
+    assert (data.frames[0].day, data.frames[0].day_number) == ("day3", 3)
+
+
 def test_discover_rejects_directory_as_input(tmp_path, fake_flat_dataset):
     """守入口：--images 指到文件而不是目录时抛 NotADirectoryError，不静默给出空清单。"""
     with pytest.raises(NotADirectoryError, match="目录"):
